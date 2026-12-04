@@ -13,11 +13,11 @@ type SentEmail = {
 };
 
 describe("auth email verification integration", () => {
-	it("requires managed users to verify email before sign-in", async () => {
+	it.each(["/v1/auth/verify-email", "/api/auth/verify-email", "/verify-email"])("verifies managed email and signs in through %s", async (verificationPath) => {
 		const emailBinding = createCapturingEmailBinding();
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: false,
+			target: "managed",
 			EMAIL: emailBinding,
 			AUTH_EMAIL_FROM: "Synch <noreply@example.com>",
 			WWW_BASE_URL: "https://synch.run",
@@ -29,7 +29,7 @@ describe("auth email verification integration", () => {
 		};
 
 		const signUp = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-up/email",
+			"/v1/auth/sign-up/email",
 			testEnv,
 			{
 				method: "POST",
@@ -62,8 +62,9 @@ describe("auth email verification integration", () => {
 		expect(emailBinding.sent[0]?.html).toContain("/verify-email?token=");
 
 		const verificationUrl = extractVerificationUrl(emailBinding.sent[0]?.text ?? "");
+		expect(verificationUrl.pathname).toBe("/v1/auth/verify-email");
 		const verified = await requestWithEnv(
-			`${verificationUrl.pathname}${verificationUrl.search}`,
+			`${verificationPath}${verificationUrl.search}`,
 			testEnv,
 			{ redirect: "manual" },
 		);
@@ -72,7 +73,7 @@ describe("auth email verification integration", () => {
 		expect(verified.headers.get("set-cookie")).toContain("better-auth.last_used_login_method=email");
 
 		const signIn = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-in/email",
+			"/v1/auth/sign-in/email",
 			testEnv,
 			{
 				method: "POST",
@@ -92,13 +93,13 @@ describe("auth email verification integration", () => {
 		const accountEmail = `${uniqueId("self-hosted-auth")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: accountEmail,
 		};
 
 		const signUp = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-up/email",
+			"/v1/auth/sign-up/email",
 			testEnv,
 			{
 				method: "POST",
@@ -123,7 +124,7 @@ describe("auth email verification integration", () => {
 		async (authAllowedEmails) => {
 			const testEnv: RuntimeTestEnv = {
 				...env,
-				SELF_HOSTED: true,
+				target: "community",
 				AUTH_ALLOWED_EMAILS: authAllowedEmails,
 			};
 
@@ -135,13 +136,13 @@ describe("auth email verification integration", () => {
 		const allowedEmail = `${uniqueId("allowed-self-hosted-auth")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: ` OTHER@example.com, ${allowedEmail.toUpperCase()} `,
 		};
 		const signUp = (email: string) =>
 			jsonRequestWithEnv<{ token?: string; code?: string; message?: string }>(
-				"/api/auth/sign-up/email",
+				"/v1/auth/sign-up/email",
 				testEnv,
 				{
 					method: "POST",

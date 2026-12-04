@@ -1,20 +1,20 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import * as oidcDiagnostics from "../../../src/auth/oidc-diagnostics";
+import * as oidcDiagnostics from "../../../src/server/modules/auth/oidc/diagnostics";
 import { uniqueId } from "../../helpers/api";
-import { createFakeIdp, type FakeIdp } from "../../helpers/fake-idp";
-import { installFakeIdpFetch } from "./fake-idp-fetch";
+import type { FakeIdp } from "../../helpers/fake-idp";
+import {
+	apiOrigin,
+	completeOidcCallback,
+	setCookieHeader,
+	setUpFakeIdp,
+	signIdTokenForCallback,
+	startOidcSignIn,
+} from "./oidc-helpers";
 import { requestWithEnv, type RuntimeTestEnv } from "./helpers";
 
-const FAKE_IDP_ISSUER = "https://fake-idp.test";
 const OIDC_CLIENT_SECRET = "test-oidc-client-secret";
-
-type AuthorizeResult = {
-	response: Response;
-	url: URL;
-	cookie: string;
-};
 
 describe("auth OIDC integration", () => {
 	let recordSpy: ReturnType<typeof vi.spyOn> | undefined;
@@ -28,7 +28,7 @@ describe("auth OIDC integration", () => {
 		recordSpy?.mockRestore();
 	});
 
-	it("returns a spec-correct authorization URL for POST /api/auth/sign-in/social", async () => {
+	it("returns a spec-correct authorization URL for POST /v1/auth/sign-in/social", async () => {
 		const idp = await setUpFakeIdp();
 		const testEnv = oidcTestEnv(idp);
 
@@ -42,7 +42,7 @@ describe("auth OIDC integration", () => {
 		expect(authorize.url.searchParams.get("scope")?.split(" ")).toContain("openid");
 		expect(authorize.url.searchParams.get("code_challenge_method")).toBe("S256");
 		expect(authorize.url.searchParams.get("redirect_uri")).toBe(
-			`${apiOrigin()}/api/auth/callback/oidc`,
+			`${apiOrigin()}/v1/auth/callback/oidc`,
 		);
 		expect(authorize.url.searchParams.get("nonce")).toBeTruthy();
 	});
@@ -61,7 +61,7 @@ describe("auth OIDC integration", () => {
 		// response - the whole point of the authorization-code flow.
 		expect(callback.status).toBe(302);
 
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: setCookieHeader(callback) },
 		});
 		expect(session.status).toBe(200);
@@ -99,7 +99,7 @@ describe("auth OIDC integration", () => {
 		const callback = await completeOidcCallback(testEnv, authorize);
 
 		expect(setCookieHeader(callback)).not.toContain("better-auth.session_token=");
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: authorize.cookie },
 		});
 		expect(session.status).toBe(200);
@@ -124,7 +124,7 @@ describe("auth OIDC integration", () => {
 		const callback = await completeOidcCallback(testEnv, authorize);
 
 		expect(setCookieHeader(callback)).not.toContain("better-auth.session_token=");
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: authorize.cookie },
 		});
 		expect(session.status).toBe(200);
@@ -139,7 +139,7 @@ describe("auth OIDC integration", () => {
 		// identities; the allowlist still gates passwords) requires exercising
 		// both paths against one configuration, not two separately-asserted files.
 		const testEnv = oidcTestEnv(idp, {
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: "unrelated-allowlisted-user@example.com",
 		});
@@ -149,7 +149,7 @@ describe("auth OIDC integration", () => {
 		const callback = await completeOidcCallback(testEnv, authorize);
 		expect(callback.status).toBe(302);
 
-		const session = await requestWithEnv("/api/auth/get-session", testEnv, {
+		const session = await requestWithEnv("/v1/auth/get-session", testEnv, {
 			headers: { cookie: setCookieHeader(callback) },
 		});
 		expect(session.status).toBe(200);
@@ -157,7 +157,7 @@ describe("auth OIDC integration", () => {
 		expect(sessionJson?.user?.email).toBe(oidcEmail);
 
 		const passwordEmail = `${uniqueId("still-gated-password")}@example.com`;
-		const passwordSignUp = await requestWithEnv("/api/auth/sign-up/email", testEnv, {
+		const passwordSignUp = await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({
@@ -173,14 +173,14 @@ describe("auth OIDC integration", () => {
 	it("leaves OIDC unreachable and genericOAuth unregistered when OIDC env is unset", async () => {
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: false,
+			target: "managed",
 			DEV_MODE: true,
 			OIDC_DISCOVERY_URL: undefined,
 			OIDC_CLIENT_ID: undefined,
 			OIDC_CLIENT_SECRET: undefined,
 		};
 
-		const response = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
+		const response = await requestWithEnv("/v1/auth/sign-in/social", testEnv, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({
@@ -208,7 +208,7 @@ describe("auth OIDC integration", () => {
 		const deniedEmail = `${uniqueId("form-post-denied")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: allowedEmail,
 		};
@@ -219,7 +219,7 @@ describe("auth OIDC integration", () => {
 			password: "supersecret123",
 		});
 
-		const response = await requestWithEnv("/api/auth/sign-up/email", testEnv, {
+		const response = await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
 			method: "POST",
 			headers: { "content-type": "application/x-www-form-urlencoded" },
 			body: formBody.toString(),
@@ -233,12 +233,12 @@ describe("auth OIDC integration", () => {
 		const deniedEmail = `${uniqueId("diagnostic-denied")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: true,
+			target: "community",
 			EMAIL: undefined,
 			AUTH_ALLOWED_EMAILS: "unrelated-allowlisted-user@example.com",
 		};
 
-		const response = await requestWithEnv("/api/auth/sign-up/email", testEnv, {
+		const response = await requestWithEnv("/v1/auth/sign-up/email", testEnv, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({
@@ -262,24 +262,10 @@ describe("auth OIDC integration", () => {
 	});
 });
 
-async function setUpFakeIdp(): Promise<FakeIdp> {
-	const idp = await createFakeIdp(FAKE_IDP_ISSUER);
-	installFakeIdpFetch(idp, {
-		discoveryUrl: idp.discoveryUrl,
-		jwksUrl: idp.jwksUrl,
-		tokenUrl: idp.tokenUrl,
-	});
-	return idp;
-}
-
-function apiOrigin(): string {
-	return new URL(process.env.BETTER_AUTH_URL ?? "").origin;
-}
-
 function oidcTestEnv(idp: FakeIdp, overrides: Partial<RuntimeTestEnv> = {}): RuntimeTestEnv {
 	return {
 		...env,
-		SELF_HOSTED: false,
+		target: "managed",
 		// Bypasses the managed-edition email-verification requirement so these
 		// tests do not also need an EMAIL binding to construct Better Auth.
 		DEV_MODE: true,
@@ -288,62 +274,4 @@ function oidcTestEnv(idp: FakeIdp, overrides: Partial<RuntimeTestEnv> = {}): Run
 		OIDC_CLIENT_SECRET,
 		...overrides,
 	};
-}
-
-function setCookieHeader(response: Response): string {
-	return response.headers
-		.getSetCookie()
-		.map((pair) => pair.split(";")[0] ?? "")
-		.filter(Boolean)
-		.join("; ");
-}
-
-async function startOidcSignIn(testEnv: RuntimeTestEnv): Promise<AuthorizeResult> {
-	const response = await requestWithEnv("/api/auth/sign-in/social", testEnv, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({
-			provider: "oidc",
-			callbackURL: `${apiOrigin()}/dashboard`,
-			errorCallbackURL: `${apiOrigin()}/sign-in-error`,
-		}),
-	});
-	const body = (await response.json()) as { url?: string };
-	if (!body.url) {
-		throw new Error(
-			`sign-in/social did not return an authorization url (status ${response.status})`,
-		);
-	}
-
-	return { response, url: new URL(body.url), cookie: setCookieHeader(response) };
-}
-
-async function completeOidcCallback(
-	testEnv: RuntimeTestEnv,
-	authorize: AuthorizeResult,
-): Promise<Response> {
-	const state = authorize.url.searchParams.get("state") ?? "";
-	return await requestWithEnv(
-		`/api/auth/callback/oidc?code=fake-authorization-code&state=${encodeURIComponent(state)}`,
-		testEnv,
-		{
-			redirect: "manual",
-			headers: { cookie: authorize.cookie },
-		},
-	);
-}
-
-/** Signs an id_token that echoes the authorize request's nonce, so verification succeeds. */
-function signIdTokenForCallback(
-	idp: FakeIdp,
-	authorize: AuthorizeResult,
-	overrides: { email?: string; sub?: string } = {},
-): void {
-	const nonce = authorize.url.searchParams.get("nonce") ?? "";
-	idp.tokenHandler = async () => ({
-		status: 200,
-		body: idp.tokenResponse(
-			await idp.signIdToken({ nonce, email: overrides.email, sub: overrides.sub }),
-		),
-	});
 }

@@ -1,3 +1,4 @@
+import { isOrganizationVaultsPath } from "../../../src/server/http/public-ui-paths.mjs";
 import english from "../locales/en.json";
 
 export type Page = keyof typeof english;
@@ -16,40 +17,41 @@ const loaders = import.meta.glob<{
   default: Record<string, Record<string, string>>;
 }>(["../locales/*.json", "!../locales/en.json"]);
 
+export function isLocalizedPath(pathname: string): boolean {
+  return isOrganizationVaultsPath(pathname) || Object.hasOwn(english, pathname.replace(/^\/|\/$/g, ""));
+}
+
 export function normalizeLocale(candidate: string | null | undefined): string {
-  const locale = candidate?.toLowerCase() || "";
-  if (["en", "ko", "ja", "zh-cn", "zh-tw", "de"].includes(locale))
-    return locale;
-  for (const base of ["en", "ko", "ja", "de"])
-    if (locale.startsWith(`${base}-`)) return base;
-  if (
-    locale === "zh-hk" ||
-    locale === "zh-hant" ||
-    locale.startsWith("zh-hant-")
-  )
-    return "zh-tw";
-  if (
-    locale === "zh" ||
-    locale === "zh-sg" ||
-    locale === "zh-hans" ||
-    locale.startsWith("zh-hans-")
-  )
-    return "zh-cn";
-  return "";
+  if (!candidate) return "";
+  try {
+    const locale = new Intl.Locale(candidate);
+    if (locale.language === "zh")
+      return locale.maximize().script === "Hant" ? "zh-tw" : "zh-cn";
+    return ["en", "ko", "ja", "de"].includes(locale.language)
+      ? locale.language
+      : "";
+  } catch {
+    return "";
+  }
 }
 
-export function getLocale(): string {
-  return (
-    normalizeLocale(new URLSearchParams(location.search).get("lang")) ||
-    normalizeLocale(navigator.language) ||
-    "en"
-  );
+export function getLocale(
+  search = location.search,
+  languages: readonly string[] = [...navigator.languages, navigator.language],
+): string {
+  const requested = normalizeLocale(new URLSearchParams(search).get("lang"));
+  if (requested) return requested;
+  for (const language of languages) {
+    const locale = normalizeLocale(language);
+    if (locale) return locale;
+  }
+  return "en";
 }
 
-export async function translator<P extends Page>(
+export async function pageMessages<P extends Page>(
   page: P,
   locale: string,
-): Promise<Translator<P>> {
+): Promise<Record<string, string>> {
   const fallback: Record<string, string> = english[page];
   let messages = fallback;
   const loader = locale !== "en" && loaders[`../locales/${locale}.json`];
@@ -69,9 +71,19 @@ export async function translator<P extends Page>(
       clearTimeout(timer);
     }
   }
-  return (key, params = {}) =>
-    Object.entries(params).reduce(
-      (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
-      messages[key] || fallback[key] || key,
+  return messages;
+}
+
+export function pageTranslator<P extends Page>(page: P, messages: Record<string, string>): Translator<P> {
+  const fallback: Record<string, string> = english[page];
+  return (key, params = {}) => {
+    const template = messages[key] || fallback[key] || key;
+    return template.replace(/\{(\w+)\}/g, (placeholder, name: string) =>
+      Object.hasOwn(params, name) ? String(params[name]) : placeholder,
     );
+  };
+}
+
+export async function translator<P extends Page>(page: P, locale: string): Promise<Translator<P>> {
+  return pageTranslator(page, await pageMessages(page, locale));
 }

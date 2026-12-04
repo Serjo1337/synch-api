@@ -1,0 +1,109 @@
+import type Database from "better-sqlite3";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { SqliteCoordinatorUnitOfWork } from "../../src/server/engine/storage/sqlite/unit-of-work";
+
+import type { SocketSession, VaultStateLimits } from "../../src/server/engine";
+import { createCommit } from "../../src/server/engine/entries/commit";
+import { CoordinatorHealthStore } from "../../src/server/engine/storage/sqlite/health-store";
+import {
+	openExclusiveSqliteConnection,
+	SqliteCoordinatorStorageHandle,
+} from "../../src/deploy/runtimes/node/storage-handle";
+import { SqliteCoordinatorStorage } from "../../src/deploy/runtimes/node/storage-lifecycle";
+
+export const DEFAULT_TEST_LIMITS: VaultStateLimits = {
+	storageLimitBytes: 1_000_000_000,
+	maxFileSizeBytes: 10_000_000,
+	versionHistoryRetentionDays: 1,
+};
+
+const openConnections: Array<{ sqlite: Database.Database; dir: string }> = [];
+
+/**
+ * Backed by a real file with the same `journal_mode = WAL` +
+ * `locking_mode = EXCLUSIVE` pragmas the production connection uses (see
+ * `openExclusiveSqliteConnection`), not `:memory:` — an in-memory DB can't
+ * run WAL at all, so it would never exercise the configuration this backend
+ * actually ships with. Call `closeAllTestSqliteCoordinators()` in an
+ * `afterEach` to release the file handle and temp directory.
+ */
+export async function createSqliteCoordinator(
+	vaultId = "vault-1",
+	limits: VaultStateLimits = DEFAULT_TEST_LIMITS,
+) {
+	const dir = mkdtempSync(path.join(tmpdir(), "synch-sqlite-test-"));
+	const filePath = path.join(dir, "vault.sqlite");
+	const sqlite = openExclusiveSqliteConnection(filePath);
+	openConnections.push({ sqlite, dir });
+
+	const lifecycle = new SqliteCoordinatorStorage(sqlite);
+	await lifecycle.migrate();
+
+	const handle = new SqliteCoordinatorStorageHandle(sqlite);
+	const unitOfWork = new SqliteCoordinatorUnitOfWork(handle);
+	const {
+		state: cursorStore,
+		blobs: blobStore,
+		gc: blobGcStore,
+		entries: entryStore,
+		versions: historyStore,
+		connections,
+	} = unitOfWork.stores;
+	cursorStore.ensureVaultState(vaultId, limits);
+	const commit = createCommit({
+		unitOfWork,
+		blobExists: async () => true,
+		blobGracePeriodMs: 30 * 60 * 1000,
+		scheduleGc: async () => null,
+		scheduleSummaryFlush: async () => {},
+	});
+
+	return {
+		vaultId,
+		sqlite,
+		handle,
+		lifecycle,
+		cursorStore,
+		blobStore,
+		blobGcStore,
+		connections,
+		entryStore,
+		historyStore,
+		commitEntries: commit,
+		unitOfWork,
+		healthStore: new CoordinatorHealthStore(handle, { count: () => 0 }),
+	};
+}
+
+export function closeAllTestSqliteCoordinators(): void {
+	while (openConnections.length > 0) {
+		const connection = openConnections.pop();
+		if (!connection) {
+			continue;
+		}
+		try {
+			connection.sqlite.close();
+		} catch {
+			// already closed by the test itself; ignore
+		}
+		rmSync(connection.dir, { recursive: true, force: true });
+	}
+}
+
+export function testSession(
+	overrides: Partial<SocketSession> = {},
+): SocketSession {
+	return {
+		userId: "user-1",
+		vaultId: "vault-1",
+		localVaultId: "local-vault-1",
+		displayName: "User",
+		wantsStorageStatus: false,
+		wantsPresence: false,
+		presenceEntryId: null,
+		presenceWatchEntryIds: [],
+		...overrides,
+	};
+}

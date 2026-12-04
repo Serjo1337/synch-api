@@ -12,12 +12,12 @@ describe("auth email/password toggle integration", () => {
 		// this account is usable for sign-in immediately after sign-up.
 		const bootstrapEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: false,
+			target: "managed",
 			DEV_MODE: true,
 		};
 
 		const signUp = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-up/email",
+			"/v1/auth/sign-up/email",
 			bootstrapEnv,
 			{
 				method: "POST",
@@ -33,7 +33,7 @@ describe("auth email/password toggle integration", () => {
 			AUTH_EMAIL_PASSWORD: "disabled",
 		};
 
-		const signIn = await requestWithEnv("/api/auth/sign-in/email", disabledEnv, {
+		const signIn = await requestWithEnv("/v1/auth/sign-in/email", disabledEnv, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ email, password }),
@@ -50,12 +50,12 @@ describe("auth email/password toggle integration", () => {
 		const email = `${uniqueId("no-allowlist")}@example.com`;
 		const testEnv: RuntimeTestEnv = {
 			...env,
-			SELF_HOSTED: false,
+			target: "managed",
 			DEV_MODE: true,
 		};
 
 		const signUp = await jsonRequestWithEnv<{ token: string | null }>(
-			"/api/auth/sign-up/email",
+			"/v1/auth/sign-up/email",
 			testEnv,
 			{
 				method: "POST",
@@ -73,16 +73,11 @@ describe("auth email/password toggle integration", () => {
 	});
 
 	it("boots a self-hosted (allowlist-capable) deployment with no AUTH_ALLOWED_EMAILS once password sign-up is disabled", async () => {
-		// SELF_HOSTED: true is the only profile whose capabilities require an
-		// allowlist at all (capabilitiesFor -> signUpAccess: "allowlist"). This is
-		// the exact combination that used to be impossible to boot: the config
-		// layer treats the allowlist as optional here, but runtime/http.ts kept a
-		// second, independent check that ignored AUTH_EMAIL_PASSWORD entirely.
 		const { AUTH_ALLOWED_EMAILS: _omit, ...envWithoutAllowedEmails } =
 			env as unknown as Record<string, unknown>;
 		const testEnv: RuntimeTestEnv = {
 			...envWithoutAllowedEmails,
-			SELF_HOSTED: true,
+			target: "community",
 			DEV_MODE: true,
 			AUTH_EMAIL_PASSWORD: "disabled",
 		} as RuntimeTestEnv;
@@ -97,7 +92,7 @@ describe("auth email/password toggle integration", () => {
 			env as unknown as Record<string, unknown>;
 		const testEnv: RuntimeTestEnv = {
 			...envWithoutAllowedEmails,
-			SELF_HOSTED: true,
+			target: "community",
 			DEV_MODE: true,
 		} as RuntimeTestEnv;
 

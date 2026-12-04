@@ -1,0 +1,36 @@
+export { JoseSyncTokenCodec } from "./access/codec";
+export { mapSyncAccessApplicationError } from "./access/error-mapper";
+export {
+	createRequestTokenVerifier,
+	readSyncTokenFromRequest,
+	selectSyncWebSocketProtocol,
+} from "./access/request-auth";
+export { registerSyncAccessRoutes } from "./access/routes";
+export { IssueSyncTokenService, VerifySyncTokenService } from "./access/service";
+export { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL } from "./access/token";
+export type { IssueSyncToken, SyncTokenClaims } from "./access/token";
+export { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "./access/token-policy";
+export { createCoordinatorApi, type CoordinatorApi } from "./coordinator-api";
+export { CoordinatorClient } from "./coordinator-client";
+export type { CoordinatorStub } from "./coordinator-client";
+export { registerCoordinatorAdminRoutes } from "./http/admin-routes";
+export { registerCoordinatorProxyRoutes } from "./http/proxy-routes";
+export type { CoordinatorRequestTokenVerifier } from "./http/proxy-routes";
+export { createCoordinatorApp } from "./http/routes";
+export { VaultSyncStatusRepository } from "./status-repository";
+export { limitBodySize } from "./transfer/body-size";
+export type { BlobObjectStorage, DownloadBlob, UploadBlob } from "./transfer/contracts";
+export { CoordinatorBlobStagerAdapter } from "./transfer/coordinator";
+export { mapBlobTransferApplicationError } from "./transfer/error-mapper";
+export { registerBlobTransferRoutes } from "./transfer/routes";
+export { BlobTransferService } from "./transfer/service";
+export { CoordinatorControlMessageHandler } from "./websocket/control-message-handler";
+export { decodeSocketMessage, parseClientControlMessage } from "./websocket/protocol";
+export type {
+	ClientControlMessage,
+	CommitMutationMessage,
+	CommitMutationPayload,
+} from "./websocket/requests";
+export type { ServerControlMessage } from "./websocket/responses";
+export { SocketBroadcaster } from "./websocket/socket-broadcaster";
+export type { SocketGateway } from "./websocket/socket-gateway";

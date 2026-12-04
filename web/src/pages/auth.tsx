@@ -1,23 +1,39 @@
+import { Mail01 } from "@untitledui/icons";
+import { Button } from "@/components/ui/button";
+import { Banner, BannerActions, BannerDescription, BannerTitle } from "@/components/ui/banner";
+import { Badge } from "@/components/ui/badge";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import type { AuthProviders } from "../../../src/server/modules/auth/pages/data";
 import { useEffect, useState, type SubmitEvent } from "react";
-import { PageHeader, Status, type StatusValue } from "../components/common";
+import {
+  BusyButton,
+  PageHeader,
+  Status,
+  type StatusValue,
+} from "../components/common";
 import { ProviderIcon } from "../components/provider-icon";
 import { ApiError, getSession, request } from "../lib/api";
-import { authReturnTo, localUrl } from "../lib/navigation";
+import { authReturnTo, authSwitchPath, localUrl } from "../lib/navigation";
+import { cn } from "@/lib/utils";
+import { typeClass } from "@/lib/size-context";
 import type { PageProps } from "../lib/i18n";
 import { readLastLoginMethod } from "../lib/last-login-method";
 
-const socialProviders = [
-  { id: "google", label: "continueWithGoogle" },
-  { id: "github", label: "continueWithGitHub" },
-] as const;
-type SocialProvider = (typeof socialProviders)[number]["id"];
-type OidcProvider = { providerId: string; name: string };
-type ProvidersResponse = Partial<Record<SocialProvider, boolean>> & {
-  emailAndPassword?: boolean;
-  oidc?: OidcProvider | null;
-};
+const GoogleIcon = ({ size, className }: { size?: number; className?: string }) => (
+  <ProviderIcon provider="google" size={size} className={className} />
+);
+const GitHubIcon = ({ size, className }: { size?: number; className?: string }) => (
+  <ProviderIcon provider="github" size={size} className={className} />
+);
+const OidcIcon = ({ size, className }: { size?: number; className?: string }) => (
+  <ProviderIcon provider="oidc" size={size} className={className} />
+);
 
-function callbackErrorMessage(t: PageProps<"signin" | "signup">["t"], error: string | null): string {
+function callbackErrorMessage(
+  t: PageProps<"signin" | "signup">["t"],
+  error: string | null,
+): string {
   if (error === null) return "";
   if (error === "email_not_verified") return t("socialEmailNotVerified");
   if (error === "account_not_linked") return t("socialAccountNotLinked");
@@ -28,16 +44,18 @@ export function AuthPage({
   mode,
   t,
   locale,
-}: PageProps<"signin" | "signup"> & { mode: "signin" | "signup" }) {
+  providers,
+  search = location.search,
+}: PageProps<"signin" | "signup"> & { mode: "signin" | "signup"; providers: AuthProviders; search?: string }) {
   const signup = mode === "signup";
-  const [returnTo] = useState(() => authReturnTo(locale));
-  const [lastLoginMethod] = useState(readLastLoginMethod);
+  const [lastLoginMethod, setLastLoginMethod] = useState<ReturnType<typeof readLastLoginMethod>>(null);
+  const [interactive, setInteractive] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [enabledProviders, setEnabledProviders] = useState({ google: false, github: false });
-  const [oidcProvider, setOidcProvider] = useState<OidcProvider | null>(null);
-  const [emailAndPassword, setEmailAndPassword] = useState(true);
   const [status, setStatus] = useState<StatusValue>(() => ({
-    message: callbackErrorMessage(t, new URLSearchParams(location.search).get("error")),
+    message: callbackErrorMessage(
+      t,
+      new URLSearchParams(search).get("error"),
+    ),
     tone: "error",
   }));
   const [verificationEmail, setVerificationEmail] = useState("");
@@ -46,44 +64,33 @@ export function AuthPage({
   const [resendStatus, setResendStatus] = useState<StatusValue>({
     message: "",
   });
+
   useEffect(() => {
-    const controller = new AbortController();
-    void request<ProvidersResponse>("/api/auth/providers", {
-      fallback: t("requestFailed"),
-      redirectUnauthorized: false,
-      signal: controller.signal,
-    })
-      .then((providers) => {
-        if (controller.signal.aborted) return;
-        setEnabledProviders({
-          google: providers?.google === true,
-          github: providers?.github === true,
-        });
-        setOidcProvider(providers?.oidc ?? null);
-        setEmailAndPassword(providers?.emailAndPassword !== false);
-      })
-      .catch(() => {
-        // Email authentication remains available if provider discovery fails.
-      });
-    return () => controller.abort();
-  }, [t]);
+    setLastLoginMethod(readLastLoginMethod());
+    setInteractive(true);
+  }, []);
+
   useEffect(() => {
     if (signup) return;
     const controller = new AbortController();
     void getSession(t("requestFailed"), controller.signal)
       .then((session) => {
         if (!controller.signal.aborted && session?.user)
-          location.assign(returnTo);
+          location.assign(authReturnTo(locale));
       })
       .catch(() => {
         /* Explicit submission surfaces connectivity errors. */
       });
     return () => controller.abort();
-  }, [signup, returnTo, t]);
+  }, [signup, search, locale, t]);
+
   useEffect(() => {
     if (!cooldown) return;
-    const timer = setTimeout(() => setCooldown((value) => value - 1), 1000);
-    return () => clearTimeout(timer);
+    const timer = window.setTimeout(
+      () => setCooldown((value) => value - 1),
+      1000,
+    );
+    return () => window.clearTimeout(timer);
   }, [cooldown]);
 
   function verify(email: string) {
@@ -91,9 +98,11 @@ export function AuthPage({
     setStatus({ message: "" });
     setCooldown(30);
   }
+
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || verificationEmail) return;
+    const returnTo = authReturnTo(locale);
     const body = Object.fromEntries(
       new FormData(event.currentTarget).entries(),
     );
@@ -102,7 +111,7 @@ export function AuthPage({
     setStatus({ message: t(signup ? "creatingAccount" : "loggingIn") });
     try {
       const result = await request<{ token?: string | null }>(
-        `/api/auth/${signup ? "sign-up" : "sign-in"}/email`,
+        `/v1/auth/${signup ? "sign-up" : "sign-in"}/email`,
         {
           method: "POST",
           body: { ...body, callbackURL: returnTo },
@@ -133,7 +142,9 @@ export function AuthPage({
                 ? t("emailNotAllowed")
                 : error.code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL"
                   ? t("alreadyRegistered")
-                  : error.message,
+                  : !signup && error.code === "INVALID_EMAIL_OR_PASSWORD"
+                    ? t("invalidCredentials")
+                    : error.message,
             tone: "error",
           });
       } else setStatus({ message: t("apiUnavailableWithHint"), tone: "error" });
@@ -141,25 +152,29 @@ export function AuthPage({
       setBusy(false);
     }
   }
+
   async function signInWithSocialProvider(provider: string) {
-    const enabled = provider === oidcProvider?.providerId || enabledProviders[provider as SocialProvider];
-    if (busy || !enabled) return;
+    if (busy) return;
+    const returnTo = authReturnTo(locale);
     setBusy(true);
     setStatus({ message: "" });
     try {
-      const result = await request<{ url: string }>("/api/auth/sign-in/social", {
-        method: "POST",
-        body: {
-          provider,
-          callbackURL: returnTo,
-          errorCallbackURL: localUrl(signup ? "/signup" : "/signin", locale, {
-            return_to: returnTo,
-          }),
-          disableRedirect: true,
+      const result = await request<{ url: string }>(
+        "/v1/auth/sign-in/social",
+        {
+          method: "POST",
+          body: {
+            provider,
+            callbackURL: returnTo,
+            errorCallbackURL: localUrl(signup ? "/signup" : "/signin", locale, {
+              return_to: returnTo,
+            }),
+            disableRedirect: true,
+          },
+          redirectUnauthorized: false,
+          fallback: t("socialFailed"),
         },
-        redirectUnauthorized: false,
-        fallback: t("socialFailed"),
-      });
+      );
       if (!result?.url) throw new Error("Missing authorization URL");
       location.assign(result.url);
     } catch {
@@ -167,14 +182,15 @@ export function AuthPage({
       setBusy(false);
     }
   }
+
   async function resend() {
     if (resending || cooldown || !verificationEmail) return;
     setResending(true);
     setResendStatus({ message: t("sending") });
     try {
-      await request("/api/auth/send-verification-email", {
+      await request("/v1/auth/send-verification-email", {
         method: "POST",
-        body: { email: verificationEmail, callbackURL: returnTo },
+        body: { email: verificationEmail, callbackURL: authReturnTo(locale) },
         fallback: t("failedToResend"),
         redirectUnauthorized: false,
       });
@@ -190,102 +206,125 @@ export function AuthPage({
       setResending(false);
     }
   }
+
   const disabled = busy || Boolean(verificationEmail);
-  const noSignInMethods = !emailAndPassword && !oidcProvider && !enabledProviders.google && !enabledProviders.github;
+  const externalProviders = [];
+  if (providers.google === true) {
+    externalProviders.push({ method: "google", id: "google", icon: GoogleIcon, label: t("continueWithGoogle") });
+  }
+  if (providers.github === true) {
+    externalProviders.push({ method: "github", id: "github", icon: GitHubIcon, label: t("continueWithGitHub") });
+  }
+  if (providers.oidc) {
+    externalProviders.push({
+      method: "oidc",
+      id: providers.oidc.providerId,
+      icon: OidcIcon,
+      label: t("continueWithProvider", { name: providers.oidc.name }),
+    });
+  }
+  const emailAndPassword = providers.emailAndPassword;
+  const hasExternalProviders = externalProviders.length > 0;
+  const noSignInMethods = !emailAndPassword && !hasExternalProviders;
+
+  const lastUsedBadge = (
+    <>
+      {" "}
+      <Badge color="accent">
+        {t("lastUsed")}
+      </Badge>
+    </>
+  );
+
   return (
-    <div className="page page--narrow">
-      <PageHeader title={t("title")} subtitle={t("subtitle")} />
+    <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-[368px] justify-center py-8 sm:py-12">
+      <PageHeader title={t("title")} showIcon={false} />
       <form
+        method="post"
         id={signup ? "sign-up-form" : "sign-in-form"}
-        className="form"
-        onSubmit={(event) => { void submit(event); }}
+        className="flex flex-col gap-3"
+        onSubmit={(event) => {
+          void submit(event);
+        }}
       >
-        {socialProviders.filter(({ id }) => enabledProviders[id]).map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            className="btn btn--secondary btn--social btn--block"
-            disabled={busy}
-            onClick={() => void signInWithSocialProvider(id)}
-          >
-            <ProviderIcon provider={id} />
-            <span>
-              {t(label)}
-              {lastLoginMethod === id && <>{" "}<span className="login-method-badge">{t("lastUsed")}</span></>}
-            </span>
-          </button>
-        ))}
-        {oidcProvider && (
-          <button
-            type="button"
-            className="btn btn--secondary btn--social btn--block"
-            disabled={busy}
-            onClick={() => void signInWithSocialProvider(oidcProvider.providerId)}
-          >
-            <ProviderIcon provider="oidc" />
-            <span>
-              {t("continueWithProvider", { name: oidcProvider.name })}
-              {lastLoginMethod === "oidc" && <>{" "}<span className="login-method-badge">{t("lastUsed")}</span></>}
-            </span>
-          </button>
+        {hasExternalProviders && (
+          <div className="flex flex-col gap-2">
+            {externalProviders.map(({ method, id, icon, label }) => (
+              <Button
+                key={method}
+                type="button"
+                variant="secondary"
+                leadingIcon={icon}
+                className="w-full"
+                disabled={!interactive || busy}
+                onClick={() => void signInWithSocialProvider(id)}
+              >
+                {label}
+                {lastLoginMethod === method && lastUsedBadge}
+              </Button>
+            ))}
+          </div>
         )}
+
+        {hasExternalProviders && emailAndPassword && (
+          <div className="my-0.5 h-px bg-border/70" aria-hidden="true" />
+        )}
+
         {emailAndPassword && signup && (
-          <div className="field">
-            <label htmlFor="name" className="label">
-              {t("name")}
-            </label>
-            <input
+          <Field>
+            <FieldLabel htmlFor="name">{t("name")}</FieldLabel>
+            <Input
               id="name"
               name="name"
               required
               autoComplete="name"
-              className="input"
-              placeholder="John Doe"
               disabled={disabled}
             />
-          </div>
+          </Field>
         )}
         {emailAndPassword && (
           <>
-            <div className="field">
-              <label htmlFor="email" className="label">
-                {t("email")}
-              </label>
-              <input
+            <Field>
+              <FieldLabel htmlFor="email">{t("email")}</FieldLabel>
+              <Input
                 type="email"
                 id="email"
                 name="email"
                 required
                 autoComplete="email"
-                className="input"
                 placeholder="you@example.com"
                 disabled={disabled}
               />
-            </div>
-            <div className="field">
-              <label htmlFor="password" className="label">
-                {t("password")}
-              </label>
-              <input
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="password">{t("password")}</FieldLabel>
+              <Input
                 type="password"
                 id="password"
                 name="password"
                 required
                 autoComplete={signup ? "new-password" : "current-password"}
-                className="input"
                 placeholder="••••••••"
                 disabled={disabled}
               />
-            </div>
+            </Field>
           </>
         )}
-        {noSignInMethods && <Status id="no-sign-in-methods" message={t("noSignInMethods")} tone="error" />}
+        {noSignInMethods && (
+          <Status
+            id="no-sign-in-methods"
+            message={t("noSignInMethods")}
+            tone="error"
+          />
+        )}
         <Status {...status} />
         {emailAndPassword && (
-          <button
+          <BusyButton
+            busy={busy}
             type="submit"
-            disabled={disabled}
-            className={`btn btn--primary btn--block ${verificationEmail ? "btn--muted" : ""}`}
+            disabled={!interactive || disabled}
+            variant="primary"
+            className="mt-1 w-full"
           >
             {t(
               verificationEmail
@@ -294,56 +333,48 @@ export function AuthPage({
                   : "verificationRequiredButton"
                 : "submit",
             )}
-            {!signup && lastLoginMethod === "email" && <>{" "}<span className="login-method-badge">{t("lastUsed")}</span></>}
-          </button>
+          </BusyButton>
         )}
         {verificationEmail && (
-          <div id="success-container" className="success-panel">
-            <div className="success-title">
-              {t(signup ? "checkEmail" : "verificationRequired")}
-            </div>
-            <div className="success-body">
-              {signup ? (
-                <>
-                  {t("sentPrefix")}{" "}
-                  <span className="sent-email">{verificationEmail}</span>
-                  {t("sentSuffix")}
-                </>
-              ) : (
-                t("checkInbox")
-              )}
-            </div>
-            <div className="resend">
-              <button
-                id="resend-button"
-                type="button"
-                className="link-button"
-                disabled={resending || cooldown > 0}
-                onClick={() => void resend()}
-              >
-                {cooldown
-                  ? t("resendAvailableIn", { seconds: cooldown })
-                  : t("resendVerification")}
-              </button>
-              <Status
-                {...resendStatus}
-                id="resend-message"
-                className="resend-message"
-              />
-            </div>
-          </div>
+          <>
+            <Banner id="success-container" icon={Mail01}>
+              <BannerTitle>{t(signup ? "checkEmail" : "verificationRequired")}</BannerTitle>
+              <BannerDescription>
+                {signup ? (
+                  <>
+                    {t("sentPrefix")} <strong>{verificationEmail}</strong>{t("sentSuffix")}
+                  </>
+                ) : (
+                  t("checkInbox")
+                )}
+              </BannerDescription>
+              <BannerActions>
+                <BusyButton
+                  id="resend-button"
+                  type="button"
+                  variant="tertiary"
+                  busy={resending}
+                  disabled={resending || cooldown > 0}
+                  onClick={() => void resend()}
+                >
+                  {cooldown
+                    ? t("resendAvailableIn", { seconds: cooldown })
+                    : t("resendVerification")}
+                </BusyButton>
+              </BannerActions>
+            </Banner>
+            <Status {...resendStatus} id="resend-message" />
+          </>
         )}
       </form>
-      <div className="auth-footer">
-        {t(signup ? "hasAccount" : "noAccount")}{" "}
+      <p className={cn(typeClass("caption"), "mt-4 text-center text-muted-foreground")}>
         <a
-          href={localUrl(signup ? "/signin" : "/signup", locale, {
-            return_to: returnTo,
-          })}
+          className="text-foreground underline-offset-4 hover:underline"
+          href={authSwitchPath(signup ? "/signin" : "/signup", locale, search)}
         >
           {t(signup ? "signIn" : "signUp")}
         </a>
-      </div>
-    </div>
+      </p>
+    </main>
   );
 }

@@ -80,8 +80,7 @@ export const english = (page: Page) => async () => ({
   t: await translator(page, "en"),
 });
 export const defaults = [
-  json("/api/auth/get-session", session),
-  json("/api/auth/providers", { google: true, github: true }),
+  json("/v1/auth/get-session", session),
   json("/v1/organizations", { organizations: [organization] }),
   json("/v1/organizations/studio", organization),
   json("/v1/vaults", { vaults }),

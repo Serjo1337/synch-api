@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 
-import { createDb } from "../../src/db/client";
-import * as schema from "../../src/db/d1";
-import { createRuntimeApp } from "../../src/runtime";
-import { DrizzleVaultStore } from "../../src/vault/adapters/outbound/drizzle-vault-store";
+import { createDb } from "../../src/deploy/runtimes/cloudflare/app-db";
+import * as schema from "../../src/server/db/d1";
+import { createCommunityApp } from "../../src/deploy/targets/cloudflare-community/worker";
+import { createVaultStore } from "../../src/server/modules/vault/storage";
 import {
 	DEFAULT_VAULT_WRAPPER,
 	jsonRequest,
@@ -42,6 +42,21 @@ describe("vault integration", () => {
 		expect(
 			listed.json?.vaults.find((vault) => vault.id === primary.vaultId)?.activeKeyVersion,
 		).toBe(1);
+	});
+
+	it("scopes vault listings to the requested organization and account", async () => {
+		const first = await signUpAndCreateVault();
+		const other = await signUpAndCreateVault();
+		const list = async (organizationId: string) => {
+			const query = new URLSearchParams({ organizationId, includeDeleting: "true" });
+			const result = await jsonRequest<{ vaults: { id: string }[] }>(`/v1/vaults?${query}`, {
+				headers: { cookie: first.sessionCookie },
+			});
+			expect(result.response.status).toBe(200);
+			return result.json?.vaults.map((vault) => vault.id);
+		};
+		expect(await list(first.organizationId)).toEqual([first.vaultId]);
+		expect(await list(other.organizationId)).toEqual([]);
 	});
 
 	it("returns the visible wrappers in the bootstrap response", async () => {
@@ -191,7 +206,6 @@ describe("vault integration", () => {
 		const primary = await signUpAndCreateVault("Self Hosted Delete");
 		const selfHostedEnv = {
 			...env,
-			SELF_HOSTED: true,
 			AUTH_ALLOWED_EMAILS: primary.email,
 			VAULT_PURGE_QUEUE: undefined,
 			POLICY_REFRESH_QUEUE: undefined,
@@ -280,7 +294,7 @@ describe("vault integration", () => {
 		const primary = await signUpAndCreateVault("Shared Name");
 		const duplicate = await jsonRequestWithEnv<{ vault: { id: string; name: string } }>(
 			"/v1/vaults",
-			{ ...env, SELF_HOSTED: true, AUTH_ALLOWED_EMAILS: primary.email },
+			{ ...env, AUTH_ALLOWED_EMAILS: primary.email },
 			{
 				method: "POST",
 				headers: {
@@ -301,7 +315,7 @@ describe("vault integration", () => {
 	it("rolls back vault creation when the initial wrapper cannot be stored", async () => {
 		const account = await signUpAccount();
 		const db = createDb(env.DB);
-		const repository = new DrizzleVaultStore(db);
+		const repository = createVaultStore(db);
 		const organizationId = await repository.readDefaultOrganizationIdForUser(account.userId);
 		if (!organizationId) {
 			throw new Error("test account is missing an organization");
@@ -414,7 +428,7 @@ describe("vault integration", () => {
 		const primary = await signUpAndCreateVault("Self Hosted Personal");
 		const duplicate = await jsonRequestWithEnv<{ vault: { id: string; name: string } }>(
 			"/v1/vaults",
-			{ ...env, SELF_HOSTED: true, AUTH_ALLOWED_EMAILS: primary.email },
+			{ ...env, AUTH_ALLOWED_EMAILS: primary.email },
 			{
 				method: "POST",
 				headers: {
@@ -451,7 +465,7 @@ async function jsonRequestWithEnv<T = unknown>(
 		...init,
 		headers,
 	});
-	const response = await createRuntimeApp(testEnv, request).fetch(request);
+	const response = await createCommunityApp(testEnv, request).fetch(request);
 	const text = await response.text();
 
 	return {

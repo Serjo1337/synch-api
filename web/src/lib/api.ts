@@ -18,7 +18,7 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
   } catch {
@@ -71,6 +71,7 @@ export async function request<T>(
         }),
   });
   const value = await readJson(response);
+  options.signal?.throwIfAborted();
   if (!response.ok) {
     if (response.status === 401 && options.redirectUnauthorized !== false)
       signIn(getLocale());
@@ -83,7 +84,7 @@ export async function getSession(
   signal?: AbortSignal,
 ): Promise<Session | null> {
   try {
-    return await request<Session | null>("/api/auth/get-session", {
+    return await request<Session | null>("/v1/auth/get-session", {
       fallback,
       signal,
       redirectUnauthorized: false,
@@ -95,5 +96,5 @@ export async function getSession(
   }
 }
 export function signOut(fallback: string): Promise<unknown> {
-  return request("/api/auth/sign-out", { method: "POST", body: {}, fallback });
+  return request("/v1/auth/sign-out", { method: "POST", body: {}, fallback });
 }
