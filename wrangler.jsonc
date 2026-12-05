@@ -7,14 +7,19 @@
  */
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "synch-api",
+	"name": "synch-api-clean",
 	"main": "src/deploy/targets/cloudflare-community/worker.ts",
 	"compatibility_date": "2026-04-14",
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
 	// Vite builds the TanStack Start SPA before dev, dry-run builds, and deploys.
-	"build": { "command": "pnpm run build:public", "watch_dir": "./web" },
+	"build": { "command": "pnpm run build:public", "watch_dir": [
+			"./web",
+			"./vite.config.mts",
+			"./scripts/build-public.mjs",
+			"./src/server/http/public-ui-paths.mjs"
+		] },
 	"migrations": [
 		{
 			"new_sqlite_classes": [
@@ -49,14 +54,14 @@
 	"r2_buckets": [
 		{
 			"binding": "SYNC_BLOBS",
-			"bucket_name": "synch-bucket","preview_bucket_name": "synch-bucket"
+			"bucket_name": "synch-bucket-clean","preview_bucket_name": "synch-bucket-clean"
 		}
 	],
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "synch-db",
-			"migrations_dir": "drizzle","database_id": "26de776d-a39e-4632-81d7-02e707ebb187"
+			"database_name": "synch-db-clean",
+			"migrations_dir": "drizzle","database_id": "29fcad92-e41d-4efe-b626-cca753da890e"
 		}
 	],
 	"vars": {

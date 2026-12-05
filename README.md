@@ -35,8 +35,9 @@ The sync module translates HTTP, WebSocket and coordinator requests and response
 
 Each entrypoint in `deploy/targets` combines an edition and a runtime. The default
 Wrangler target serves Community. Managed selects its own Worker and queue consumers.
-Existing Community installations can load the Worker through `src/index.ts`.
-The sync testkit uses `src/self-host.ts` to launch Node across checkout versions.
+The updater migrates the old Community entrypoint before removing its wrapper.
+The sync testkit launches the Node Community target directly and resolves the
+older path only when testing a checkout that predates the target split.
 
 `test/unit/architecture.test.ts` checks module boundaries, policies and target isolation.
 
@@ -57,6 +58,72 @@ rewrite the same job or reset its alarm. See the
 [vault engine guide](src/server/engine/README.md) for transaction, blob accounting,
 purge and repair invariants, and the [billing guide](src/server/modules/billing/README.md) for
 payment-provider boundaries.
+
+## Self-hosted Cloudflare updates
+
+In the repository created by **Deploy to Cloudflare**, run **Actions → Update
+Synch server → Run workflow**. Existing installations download the latest updater
+on each run. You can keep your current workflow.
+
+The updater merges `wrangler.jsonc` with the
+[Synch template](https://github.com/hjinco/synch/blob/main/apps/api/wrangler.jsonc).
+It keeps your Community Worker name, routes, D1 database and R2 bucket. It
+matches storage entries by binding name, so their order does not matter.
+
+If you update manually, replace the old Community `main` path `src/index.ts`
+with `src/deploy/targets/cloudflare-community/worker.ts`. Wrangler now owns
+the web build. If you use a custom build command, make sure it runs
+`pnpm run build:public` before Wrangler bundles the Worker.
+
+On the first merge, check the Actions summary. The updater adds missing settings,
+migrates the old Community entrypoint and keeps unrecognized local overrides.
+It preserves each existing environment's `secrets.required` list, even if you
+omitted it. If the summary flags a difference, compare the lists and configure
+any additional secrets your deployment needs. New environments get the
+template's list.
+
+The updater saves the upstream template in `.github/self-host-sync.json`.
+Later runs use this copy to distinguish your edits from changes to Synch defaults.
+
+### Resolve a conflict
+
+If the updater cannot merge a setting safely, it stops before changing any files.
+Find the setting in the Actions summary and compare it with the template.
+
+- If two bindings share a name in the same Worker, rename or remove the
+  conflicting local binding and update its references. Variables and required
+  secrets share the same namespace as storage and other bindings.
+- To accept the upstream change, apply it to that setting in `wrangler.jsonc`.
+- To keep an override after both sides changed, update only the corresponding
+  field under `upstreamWrangler` in `.github/self-host-sync.json` to the new
+  **upstream** value. If upstream removed the field, remove it there too.
+  This records that you reviewed the change. Keep your override in `wrangler.jsonc`.
+- If there is no saved template yet, reconcile conflicting schedules, Durable
+  Object bindings or migrations with the template before retrying. Check existing
+  migration tags before changing them.
+
+Commit the resolution and rerun the workflow. Avoid copying the entire template
+over your deployment configuration.
+
+### Confirm a storage binding
+
+When a saved template exists, the updater stops if upstream removes one binding
+and adds another, or if a new binding name is already in use locally. Check which
+D1 database or R2 bucket the Worker should use before retrying.
+
+- **Rename an existing binding.** Change its `binding` in both `wrangler.jsonc`
+  and the matching entry under `upstreamWrangler` in `.github/self-host-sync.json`.
+  Keep all other fields in each entry so the updater can merge changes to defaults.
+- **Reuse a local binding.** Add just its binding name, such as
+  `{"binding": "ARCHIVE"}`, to the corresponding `d1_databases` or `r2_buckets`
+  array under `upstreamWrangler`. Create the array if needed. If the local
+  resource serves a different purpose, rename the local binding instead.
+- **Confirm an unrelated removal and addition.** Verify that the removed binding
+  is no longer needed, then remove its entry from both files. The updater can
+  now add the new binding.
+
+Keep deployment identifiers in `wrangler.jsonc`. Commit the changes and rerun
+the workflow.
 
 ## Validation
 
