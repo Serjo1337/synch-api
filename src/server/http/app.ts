@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import metadata from "../../../metadata.json";
 import type { SharingService } from "../modules/sharing";
 import { registerSharingRoutes } from "../modules/sharing";
 
@@ -29,6 +30,7 @@ export type AppDependencies = {
 	sessionReader: SessionReader;
 	syncTokenIssuer: IssueSyncToken;
 	syncTokenRequestVerifier: CoordinatorRequestTokenVerifier;
+	transferVerifier: CoordinatorRequestTokenVerifier;
 	uploadBlob: UploadBlob;
 	downloadBlob: DownloadBlob;
 	coordinatorClient: CoordinatorClient;
@@ -49,8 +51,6 @@ export type AppConfig = {
 	adminToken?: string;
 };
 
-export type { VaultRecord } from "../modules/vault";
-
 export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 	const app = new Hono();
 
@@ -68,6 +68,7 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 		c.json({
 			ok: true,
 			service: "synch-api",
+			version: metadata.version,
 		}),
 	);
 	registerPluginVersionRoutes(app);
@@ -97,6 +98,7 @@ export function createApp(deps: AppDependencies, config: AppConfig): Hono {
 	});
 	registerCoordinatorProxyRoutes(app, {
 		syncTokenVerifier: deps.syncTokenRequestVerifier,
+		transferVerifier: deps.transferVerifier,
 		coordinatorClient: deps.coordinatorClient,
 	});
 	registerCoordinatorAdminRoutes(app, {

@@ -8,7 +8,7 @@ import { DurableCoordinatorStorage } from "./durable-object-storage";
 import { DurableObjectCoordinatorStorageHandle } from "./storage-handle";
 
 export type CoordinatorPolicyFactory = (db: ReturnType<typeof createDb>) =>
-	Pick<CoordinatorApplicationConfig, "policyReader" | "configuredLimits">;
+	Pick<CoordinatorApplicationConfig, "policyReader" | "configuredLimits"> & { databaseLimitBytes?: number };
 
 export function createCoordinatorRuntime(
 	ctx: DurableObjectState,
@@ -37,6 +37,8 @@ export function createCoordinatorRuntime(
 			maintenanceScheduler,
 		},
 		{
+			// Community deployments can run on Workers Free.
+			databaseLimitBytes: 1_000_000_000,
 			...createPolicy(db),
 			syncTokenSecret: env.SYNC_TOKEN_SECRET,
 			syncTokenTtlSeconds: env.SYNC_TOKEN_TTL_SECONDS,
@@ -44,6 +46,7 @@ export function createCoordinatorRuntime(
 	);
 	const ready = ctx.blockConcurrencyWhile(async (): Promise<void> => {
 		await storage.migrate();
+		socketService.revalidateSockets();
 		// Pick up self-hosted policy changes for existing vaults. Local only and
 		// a no-op unless the limits changed, so it is safe on every wake.
 		await application.prepareStoredVault();

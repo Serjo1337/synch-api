@@ -1,6 +1,7 @@
 import path from "node:path";
+import { runVaultClient, type VaultClientRequest } from "./test/helpers/vault-client.mjs";
 
-import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { config as loadEnv } from "dotenv";
 import { defineConfig } from "vitest/config";
 
@@ -13,16 +14,17 @@ export default defineConfig({
 
 			return {
 				wrangler: {
-					configPath: "./wrangler.jsonc",
-					environment: "managed",
+					configPath: "./test/wrangler.jsonc",
 				},
 				miniflare: {
-					d1Databases: {
-						DB: "00000000-0000-0000-0000-000000000001",
+					serviceBindings: {
+						TEST_VAULT_CLIENT: async (request) => Response.json(
+							await runVaultClient(await request.json() as VaultClientRequest),
+						),
 					},
 					bindings: {
-						BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
-                        POLAR_PLUS_MONTHLY_PRODUCT_ID: "test-plus-monthly",
+						BETTER_AUTH_URL: process.env.BETTER_AUTH_URL ?? "http://127.0.0.1:8787",
+						POLAR_PLUS_MONTHLY_PRODUCT_ID: "test-plus-monthly",
 						WWW_BASE_URL: process.env.WWW_BASE_URL ?? "http://localhost:4321",
 						BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
 						SYNC_TOKEN_SECRET: process.env.SYNC_TOKEN_SECRET,
@@ -35,6 +37,27 @@ export default defineConfig({
 		}),
 	],
 	test: {
+		// With Vitest 5.1.2, Cloudflare pool workers intermittently exit before
+		// reporting results when the filesystem module cache is enabled.
+		fsModuleCache: false,
+		// Bundle shared dependencies once for the isolated workerd instances.
+		// Leave Node built-ins to workerd's nodejs_compat implementation.
+		deps: {
+			optimizer: {
+				ssr: {
+					enabled: true,
+					exclude: ["node:crypto", "node:async_hooks"],
+					include: [
+						"@polar-sh/sdk/2026-10", "@polar-sh/better-auth",
+						"better-auth", "better-auth/api", "better-auth/plugins",
+						"@better-auth/drizzle-adapter", "drizzle-orm", "drizzle-orm/d1",
+						"drizzle-orm/durable-sqlite", "drizzle-orm/sqlite-core",
+						"jose", "zod", "zod/mini", "hono", "hono/cors", "hono/factory",
+						"hono/http-exception", "hono/utils/accept", "@hono/zod-validator",
+					],
+				},
+			},
+		},
 		include: ["test/**/*.test.ts"],
 		// self-host and unit tests need real Node capabilities (native
 		// better-sqlite3/ws bindings, raw net sockets, child processes) and run

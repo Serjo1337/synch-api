@@ -11,36 +11,73 @@ When using the image file directly from this directory, include
 `-f docker-compose.image.yml` in every Compose command, including upgrades.
 Keep any existing project-name override when switching.
 
+## Pin a release
+
+Copy the `SYNCH_IMAGE` line from the **Deploy API** job summary into the
+Compose project's `.env` file. For example, for Git tag `api-2026.12.13.1`:
+
+```dotenv
+SYNCH_IMAGE=ghcr.io/hjinco/synch-api:2026.12.13.1
+```
+
+Use a published version in place of the example. To upgrade, back up your
+data, update the pin, then run:
+
+```bash
+docker compose -f docker-compose.image.yml pull
+docker compose -f docker-compose.image.yml up -d
+```
+
+Omit `SYNCH_IMAGE` to continue following `latest` on pull. A date identifies
+a release and does not indicate protocol or database compatibility. Switching
+to an older image does not undo database migrations.
+
+Check the running version with `synch status`, the Synch settings in Obsidian
+for a self-hosted server, or the public `GET /health` response. Node and
+Cloudflare builds embed the `version` field from `apps/api/metadata.json`. A custom build
+reports the version in its source tree, even if it includes local changes.
+
 ## Publishing
 
-`API CI` calls `.github/workflows/api-image.yml` after its API tests, builds,
-and Docker smoke test succeed on `main` in `hjinco/synch`. Pull requests and
-forks cannot publish. Changes to the image workflow and `.dockerignore` also
-trigger API CI. To publish manually, run **API CI** with **Run workflow** on
-`main`; it runs the same checks before publishing.
+On `hjinco/synch`, **Deploy API** commits the updated `apps/api/metadata.json` to `main` before
+testing and deploying that exact revision. The workflow needs permission to
+push to `main`. A retry at the release commit reuses its version. If another
+change reaches `main` before the release commit, start a new deployment.
 
-The workflow uses the repository's `GITHUB_TOKEN` with `packages: write`.
-No registry password or personal access token is needed. It builds the existing
-Dockerfile for `linux/amd64` and `linux/arm64` and publishes a shared manifest:
+A release commit can exist even if deployment fails. The workflow publishes
+the image and advances the Cloudflare self-host branch `api-latest` only
+after deployment, D1 migrations and the Docker upgrade check succeed. If you select `defer_migrations`, run the deployment again with that
+option cleared to apply migrations and publish.
 
-- `latest`: advances when the tested commit descends from the already published
-  revision. Unrelated commits on `main` do not suppress publishing, and an older
-  CI run finishing late cannot replace a newer published revision.
-- `sha-<full-commit-SHA>`: a tag identifying the source commit. Re-running a build
-  can resolve newer base images, so pin a digest for an exact immutable image.
+**API CI** still tests Docker upgrades on API changes. To try a commit before
+publication, check it out and run `docker compose up -d --build` from `apps/api`.
 
-The commit image is pushed first. While holding the publication concurrency lock,
-the workflow reads the revision annotation from the existing `latest` index and
-compares Git ancestry. It promotes the new multi-platform index by digest on
-first publication, a newer revision, or a rebuild of the same revision. Registry
-errors, missing revision metadata, and divergent Git histories fail the promotion
-instead of overwriting an image whose ordering cannot be established.
+To retry publication for the same commit, rerun the failed job in **Deploy API**.
 
-API images are independent of Obsidian plugin release tags.
+The publishing job uses the repository's `GITHUB_TOKEN` with `contents: write`
+for Git tags and `packages: write` for GHCR. It publishes a shared index for
+`linux/amd64` and `linux/arm64` under three Docker tags:
+
+- `YYYY.MM.DD` uses the UTC date when the release commit is prepared. Additional commits
+  that day get `.1`, `.2`, and so on. Each version has a matching lightweight
+  Git tag `api-YYYY.MM.DD[.N]` on the deployed commit. Obsidian plugin tags
+  and GitHub Releases remain independent.
+- `sha-<full-commit-SHA>` identifies the source commit. Retries reuse this
+  index and the existing Git version even on a later date. For an immutable
+  pin, use the image reference with `@sha256:...` from the job summary.
+- `latest` advances only for the same revision or a descendant. A late retry
+  cannot replace a newer revision. Missing revision metadata, divergent
+  histories and registry errors block promotion.
+
+Publication is serialized. The job builds the commit image if needed, pushes
+the Git tag without force, copies the index by digest to the date tag, then
+updates `latest`. A failed job can leave a Git tag before its Docker tag is
+available. Rerun the job to complete publication. A conflicting date digest
+or a missing commit image for an existing Git release stops publication.
 
 ## First publication
 
-1. Merge the workflow and let **API CI** succeed (or run it manually on `main`).
+1. Run **Deploy API** on `main` with `defer_migrations` cleared.
 2. Open the `synch-api` package settings under the `hjinco` GitHub account and
    set **Change visibility → Public**. GHCR packages are private on first
    publication even when the source repository is public. If the package

@@ -33,6 +33,10 @@ export class CoordinatorClient {
 		return this.namespace.getByName(vaultId).fetch(request);
 	}
 
+	upload(vaultId: string, request: Request): Promise<Response> {
+		return this.fetch(vaultId, request);
+	}
+
 	private async request(vaultId: string, path: string, init?: RequestInit): Promise<Response> {
 		const url = `https://internal/internal/v1/vaults/${encodeURIComponent(vaultId)}/${path}`;
 		return this.fetch(vaultId, new Request(url, init));
@@ -47,8 +51,8 @@ export class CoordinatorClient {
 	}
 
 	async resumeSync(vaultId: string): Promise<void> {
-		const response = await this.request(vaultId, "sync-resume", { method: "POST" });
-		if (response.status === 409) throw new SyncAccessApplicationError("sync_paused");
+		const response = await this.request(vaultId, "sync-resume-client", { method: "POST" });
+		if (response.status === 409 || response.status === 503) throw new SyncAccessApplicationError("sync_paused");
 		if (!response.ok) throw new Error(`failed to resume sync: ${response.status}`);
 	}
 
@@ -119,6 +123,18 @@ export class CoordinatorClient {
 		const headers = new Headers({ [BLOB_SIZE_HEADER]: String(sizeBytes) });
 		if (authorization) headers.set("authorization", authorization);
 		return this.request(vaultId, `blobs/${encodeURIComponent(blobId)}/stage`, { method: "PUT", headers });
+	}
+
+	async canReadBlob(vaultId: string, blobId: string, authorization?: string) {
+		const result = await this.request(vaultId, "blobs/" + encodeURIComponent(blobId), {
+			headers: authorization ? { authorization } : undefined,
+		});
+		if (result.status === 401) throw new SyncAccessApplicationError("invalid_token");
+		if (result.status === 403) throw new SyncAccessApplicationError("vault_access_denied");
+		if (result.status === 404) return false;
+		if (result.status === 503) throw new SyncAccessApplicationError("sync_paused");
+		if (!result.ok) throw new Error("failed to check blob availability: " + result.status);
+		return true;
 	}
 
 	abortStagedBlob(vaultId: string, blobId: string, authorization?: string | null) {

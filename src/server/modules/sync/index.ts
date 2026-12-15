@@ -9,7 +9,7 @@ export { registerSyncAccessRoutes } from "./access/routes";
 export { IssueSyncTokenService, VerifySyncTokenService } from "./access/service";
 export { SYNC_WEBSOCKET_AUTH_PROTOCOL_PREFIX, SYNC_WEBSOCKET_PROTOCOL } from "./access/token";
 export type { IssueSyncToken, SyncTokenClaims } from "./access/token";
-export { DEFAULT_SYNC_TOKEN_TTL_SECONDS } from "./access/token-policy";
+export { DEFAULT_SYNC_TOKEN_TTL_SECONDS, SOCKET_AUTH_SECONDS } from "./access/token-policy";
 export { createCoordinatorApi, type CoordinatorApi } from "./coordinator-api";
 export { CoordinatorClient } from "./coordinator-client";
 export type { CoordinatorStub } from "./coordinator-client";
@@ -20,15 +20,21 @@ export { createCoordinatorApp } from "./http/routes";
 export { VaultSyncStatusRepository } from "./status-repository";
 export { limitBodySize } from "./transfer/body-size";
 export type { BlobObjectStorage, DownloadBlob, UploadBlob } from "./transfer/contracts";
-export { CoordinatorBlobStagerAdapter } from "./transfer/coordinator";
+export { BlobCoordinatorAdapter } from "./transfer/coordinator";
 export { mapBlobTransferApplicationError } from "./transfer/error-mapper";
 export { registerBlobTransferRoutes } from "./transfer/routes";
 export { BlobTransferService } from "./transfer/service";
 export { CoordinatorControlMessageHandler } from "./websocket/control-message-handler";
-export { decodeSocketMessage, parseClientControlMessage } from "./websocket/protocol";
+export { coordinatorWriteSchemas } from "./websocket/requests";
+export { decodeSocketMessage, isSocketDecodeError } from "./websocket/protocol";
+export { SOCKET_FILES } from "./v3/socket-files";
+export { readBlockBatch } from "./v3/block-batch";
+export { emptyBody } from "./v3/request";
+export type { UploadSource } from "./v3/upload-source";
 export type {
 	ClientControlMessage,
-	CommitMutationMessage,
+	ClientSocketMessage,
+	CommitMutationsMessage,
 	CommitMutationPayload,
 } from "./websocket/requests";
 export type { ServerControlMessage } from "./websocket/responses";

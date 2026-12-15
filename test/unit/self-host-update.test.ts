@@ -124,6 +124,20 @@ describe("self-host-update sync script", () => {
 		expect(read(repoDir, "public/vault-crypto.js")).toBe("current bundle");
 	});
 
+	it("preserves main updaters silently but still reports other workflow changes", () => {
+		const workflow = ".github/workflows/self-host-update.yml";
+		const latest = read(apiDir, workflow);
+		expect(latest).toContain("refs/heads/api-latest.tar.gz");
+		const legacy = latest.replace("refs/heads/api-latest.tar.gz", "refs/heads/main.tar.gz");
+		write(upstreamDir, workflow, latest);
+		write(repoDir, workflow, legacy);
+		expect(runSync()).not.toContain("WARNING:");
+		expect(read(repoDir, workflow)).toBe(legacy);
+
+		write(upstreamDir, workflow, `${latest}# upstream change\n`);
+		expect(runSync()).toContain("WARNING:");
+	});
+
 	it("warns when upstream workflow files drift from the clone", () => {
 		write(upstreamDir, ".github/workflows/self-host-update.yml", "v2");
 		write(repoDir, ".github/workflows/self-host-update.yml", "v1");
@@ -165,6 +179,48 @@ describe("self-host-update sync script", () => {
 });
 
 describe("Wrangler configuration updates", () => {
+	it("removes the old managed template without deleting local named environments", () => {
+		const managed = { main: "managed.ts" };
+		const staging = { name: "my-staging" };
+		write(repoDir, state, JSON.stringify({ upstreamWrangler: { env: { managed } } }));
+		write(repoDir, config, JSON.stringify({ env: { managed, staging } }));
+		runSync();
+		expect(parse(read(repoDir, config))).toEqual({ env: { staging } });
+		expect(runSync()).toContain("Already up to date.");
+	});
+
+	it("detaches divergent legacy queues from Community updates and keeps the local values (#83)", () => {
+		const purge = { binding: "VAULT_PURGE_QUEUE", queue: "synch-vault-purge" };
+		const retention = { binding: "RETENTION_NOTIFICATION_QUEUE", queue: "synch-retention-notification" };
+		const legacy = (producers: typeof purge[]) => ({
+			env: { managed: { queues: { producers, consumers: producers.map(({ queue }) => ({ queue })) } } },
+		});
+		const local = legacy([purge]);
+		write(repoDir, config, JSON.stringify(local));
+		write(repoDir, state, JSON.stringify({ upstreamWrangler: legacy([purge, retention]) }));
+		write(upstreamDir, config, JSON.stringify({ main: "community.ts" }));
+		write(upstreamDir, "wrangler.managed.jsonc", JSON.stringify(legacy([retention]).env.managed));
+
+		expect(runSync()).toContain("Kept your local `env.managed`");
+		const updated = read(repoDir, config);
+		expect(parse(updated)).toEqual({ ...local, main: "community.ts" });
+		expect(JSON.parse(read(repoDir, state))).toEqual({ upstreamWrangler: { main: "community.ts" } });
+
+		write(upstreamDir, "wrangler.managed.jsonc", "{}");
+		runSync();
+		expect(read(repoDir, "wrangler.managed.jsonc")).toBe("{}");
+		expect(read(repoDir, config)).toBe(updated);
+		expect(runSync()).toContain("Already up to date.");
+	});
+
+	it("preserves a local managed environment when there is no saved template", () => {
+		const local = { env: { managed: { vars: { CUSTOM: true } } } };
+		write(repoDir, config, JSON.stringify(local));
+		runSync();
+		expect(parse(read(repoDir, config))).toEqual(local);
+		expect(runSync()).toContain("Already up to date.");
+	});
+
 	it("ships the current standalone JSONC parser for workflows without node_modules", () => {
 		const build = path.join(apiDir, "scripts/build-update-parser.mjs");
 		const result = spawnSync(process.execPath, [build, "--check"], { encoding: "utf8" });
@@ -389,9 +445,12 @@ describe("Wrangler configuration updates", () => {
 		write(upstreamDir, "new.ts", "new");
 		const summary = path.join(workDir, "summary");
 		const output = runSync(1, summary);
-		expect(output).toContain("vars.setting");
-		expect(read(workDir, "summary")).toContain("vars.setting");
-		expect(output + read(workDir, "summary")).not.toContain("private-value");
+		for (const message of [output, read(workDir, "summary")]) {
+			expect(message).toContain("vars.setting");
+			expect(message).toContain("https://github.com/hjinco/synch/issues/new");
+			expect(message).not.toContain("blob/main/");
+			expect(message).not.toContain("private-value");
+		}
 		expect(read(repoDir, state)).toBe(baseline);
 		expect(read(repoDir, config)).toBe(local);
 		expect(read(repoDir, "removed.ts")).toBe("keep");

@@ -50,10 +50,6 @@ export const account = sqliteTable(
   "account",
   {
     id: text("id").primaryKey(),
-    // Better Auth 1.7 scopes account identity by issuer + accountId. The
-    // default keeps the 1.6 credential writer compatible during the expand
-    // migration; 1.7 writes the issuer explicitly.
-    issuer: text("issuer").notNull().default("local:credential"),
     accountId: text("account_id").notNull(),
     providerId: text("provider_id").notNull(),
     userId: text("user_id")
@@ -79,8 +75,8 @@ export const account = sqliteTable(
   },
   (table) => [
     index("account_userId_idx").on(table.userId),
-    uniqueIndex("account_issuer_accountId_uidx").on(
-      table.issuer,
+    uniqueIndex("account_providerId_accountId_uidx").on(
+      table.providerId,
       table.accountId,
     ),
   ],

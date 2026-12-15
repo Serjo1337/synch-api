@@ -9,7 +9,7 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import ts from "typescript";
+import ts from "typescript-legacy";
 
 const projectDir = fileURLToPath(new URL("../", import.meta.url));
 const sourceDir = path.resolve(projectDir, "../../packages/vault-crypto/src");
@@ -61,6 +61,7 @@ export async function buildVaultCrypto({ check = false } = {}) {
     types: [],
   });
   const emitted = declarations.emit(undefined, (filename, text) => {
+    if (filename.endsWith(".internal.d.ts")) return;
     files.set(
       path.basename(filename) === "index.d.ts"
         ? "vault-crypto.d.ts"
@@ -75,7 +76,7 @@ export async function buildVaultCrypto({ check = false } = {}) {
     const existing = (await readdir(vendorDir)).sort();
     if (JSON.stringify(existing) !== JSON.stringify([...files.keys()].sort()))
       throw new Error(
-        "Vault crypto vendor files are stale; run pnpm build:public",
+        "Vault crypto vendor files are stale; run pnpm -C apps/api build:vault-crypto",
       );
   }
   if (!check) {
@@ -88,7 +89,7 @@ export async function buildVaultCrypto({ check = false } = {}) {
     if (check) {
       if (!(await readFile(filename)).equals(contents))
         throw new Error(
-          `${filename} is stale; run pnpm build:public and commit the result`,
+          `${filename} is stale; regenerate with pnpm -C apps/api build:vault-crypto`,
         );
     } else {
       // Avoid retriggering Wrangler's web/ watcher when nothing changed.

@@ -27,6 +27,8 @@ export async function createSyncSession(localVaultId: string) {
 		localVaultId,
 		vaultId: primary.vaultId,
 		displayName: "Test user",
+		sid: "sid-1",
+		authExpiresAt: Number.MAX_SAFE_INTEGER,
 		wantsStorageStatus: false,
 		wantsPresence: false,
 		presenceEntryId: null,
@@ -61,6 +63,13 @@ export async function uploadBlob(
 	expect(uploaded.status).toBe(201);
 }
 
+export async function createStagedSyncSession(localVaultId: string) {
+	const fixture = await createAuthorizedSyncSession(localVaultId);
+	const blobId = crypto.randomUUID();
+	await uploadBlob(fixture.primary.vaultId, fixture.token.token, blobId, "ciphertext");
+	return { ...fixture, blobId };
+}
+
 export async function commitMutation(
 	stub: DurableObjectStub<SyncCoordinator>,
 	session: SocketSession,
@@ -68,13 +77,13 @@ export async function commitMutation(
 ) {
 	await initializeCoordinatorState(session.vaultId);
 	const result = await runInDurableObject(stub, (coordinator) =>
-		coordinator.commitMutation(session, {
-			type: "commit_mutation",
+		coordinator.commitMutations(session, {
+			type: "commit_mutations",
 			requestId: `request-${mutation.mutationId}`,
-			mutation,
+			mutations: [mutation],
 		}),
 	);
-	expect(result.message.type).toBe("commit_accepted");
+	expect(result.message.results).toMatchObject([{ status: "accepted", mutationId: mutation.mutationId }]);
 }
 
 export function listEntryStates(

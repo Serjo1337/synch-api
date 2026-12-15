@@ -1,3 +1,4 @@
+import { testId } from "../../../../test/helpers/uuid";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -14,6 +15,18 @@ afterEach(() => {
 });
 
 describe("sqlite backend: storage lifecycle", () => {
+	it("opens independent WAL databases from the migrated schema", async () => {
+		const first = await createSqliteCoordinator(testId("first"));
+		const second = await createSqliteCoordinator(testId("second"));
+
+		expect(first.cursorStore.readVaultId()).toBe(testId("first"));
+		expect(second.cursorStore.readVaultId()).toBe(testId("second"));
+		expect(second.sqlite.pragma("journal_mode", { simple: true })).toBe("wal");
+		expect(second.sqlite.pragma("locking_mode", { simple: true })).toBe("exclusive");
+		await first.lifecycle.purgeVaultState();
+		expect(second.cursorStore.readVaultId()).toBe(testId("second"));
+	});
+
 	it("migrate() creates the coordinator schema", async () => {
 		const sqlite = new Database(":memory:");
 		const lifecycle = new SqliteCoordinatorStorage(sqlite);
@@ -39,8 +52,8 @@ describe("sqlite backend: storage lifecycle", () => {
 		await commitEntries(testSession(), {
 			mutations: [
 				{
-					mutationId: "m1",
-					entryId: "entry-1",
+					mutationId: testId("m1"),
+					entryId: testId("entry-1"),
 					op: "upsert",
 					baseRevision: 0,
 					blobId: null,
@@ -48,23 +61,23 @@ describe("sqlite backend: storage lifecycle", () => {
 				},
 			],
 		});
-		expect(entryStore.readEntry("entry-1")).not.toBeNull();
+		expect(entryStore.readEntry(testId("entry-1"))).not.toBeNull();
 
 		const lifecycle = new SqliteCoordinatorStorage(sqlite);
 		const handle = new SqliteCoordinatorStorageHandle(sqlite);
 		await lifecycle.purgeVaultState();
 
-		expect(entryStore.readEntry("entry-1")).toBeNull();
+		expect(entryStore.readEntry(testId("entry-1"))).toBeNull();
 		expect(handle.exec("SELECT * FROM coordinator_state").toArray()).toEqual(
 			[],
 		);
 
 		// schema must still exist so the vault can be re-provisioned
-		cursorStore.ensureVaultState("vault-1", {
+		cursorStore.ensureVaultState(testId("vault-1"), {
 			storageLimitBytes: 1,
 			maxFileSizeBytes: 1,
 			versionHistoryRetentionDays: 1,
 		});
-		expect(cursorStore.readVaultId()).toBe("vault-1");
+		expect(cursorStore.readVaultId()).toBe(testId("vault-1"));
 	});
 });

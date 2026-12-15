@@ -4,7 +4,7 @@ import { WebSocketServer, type RawData } from "ws";
 import { VaultAccessError } from "../../../server/engine";
 
 import {
-	decodeSocketMessage,
+	decodeSocketMessage, isSocketDecodeError,
 	readSyncTokenFromRequest,
 	SYNC_WEBSOCKET_PROTOCOL,
 } from "../../../server/modules/sync";
@@ -87,11 +87,13 @@ export function createNodeWebSocketUpgradeHandler(runtime: { coordinatorNamespac
 		}
 
 		wss.handleUpgrade(req, socket, head, (ws) => {
+			ws.binaryType = "arraybuffer";
 			const connectionId = coordinator.socketGateway.registerSocket(ws, session);
 
 			ws.on("message", (data, isBinary) => {
-				const parsed = decodeSocketMessage(isBinary ? null : decodeText(data));
-				if (parsed.type === "session_error") {
+				const frame = isBinary ? (data instanceof ArrayBuffer ? data : null) : decodeText(data);
+				const parsed = decodeSocketMessage(frame);
+				if (isSocketDecodeError(parsed)) {
 					coordinator.socketGateway.sendSocketMessage(connectionId, parsed);
 					return;
 				}
@@ -121,7 +123,8 @@ export function createNodeWebSocketUpgradeHandler(runtime: { coordinatorNamespac
 			ws.on("close", onDisconnect);
 			ws.on("error", onDisconnect);
 
-			track(coordinator.socketConnectionService.completeSocketOpen()).catch((error: unknown) => {
+			track(coordinator.socketConnectionService.completeSocketOpen(session)).catch((error: unknown) => {
+				ws.close(1012, "could not schedule session maintenance");
 				console.error("[node-websocket] completeSocketOpen failed", error);
 			});
 		});
@@ -138,7 +141,7 @@ export function createNodeWebSocketUpgradeHandler(runtime: { coordinatorNamespac
 
 	async function drainPendingTasks(): Promise<void> {
 		while (pendingTasks.size > 0) {
-			await Promise.allSettled([...pendingTasks]);
+			await Promise.allSettled(pendingTasks);
 		}
 	}
 

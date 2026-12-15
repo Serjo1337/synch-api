@@ -5,10 +5,13 @@ import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { createBuilder } from "vite";
 import { publicUiPaths } from "../src/server/http/public-ui-paths.mjs";
-import { buildVaultCrypto } from "./build-vault-crypto.mjs";
 
 const projectDir = fileURLToPath(new URL("../", import.meta.url));
-await buildVaultCrypto();
+const { version } = JSON.parse(await readFile(path.join(projectDir, "metadata.json"), "utf8"));
+if (typeof version !== "string" || !/^(?:dev|\d{4}\.\d{2}\.\d{2}(?:\.[1-9]\d*)?)$/.test(version)) {
+  throw new Error("Invalid version in metadata.json");
+}
+
 const builder = await createBuilder({
   configFile: path.join(projectDir, "vite.config.mts"),
 });

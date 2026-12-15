@@ -1,3 +1,4 @@
+import { V3_OBJECT_LIMITS } from "../../../server/engine";
 import { describe, expect, it, vi } from "vitest";
 
 import { CoordinatorSocketService } from "./durable-object-service";
@@ -7,21 +8,67 @@ const OPEN = 1;
 const CLOSED = 3;
 
 describe("CoordinatorSocketService", () => {
-	it("preserves the access version after a socket attachment is restored", () => {
-		const session = testSession({ accessVersion: 3 });
-		let attachment: unknown;
-		const socket = {
-			deserializeAttachment: () => attachment,
-			serializeAttachment: (value: unknown) => { attachment = value; },
-		} as unknown as WebSocket;
+	it("bounds pending binary bytes across slow readers of the same vault", () => {
+		const reader = testSocket(testSession());
+		const busy = testSocket(testSession());
+		Object.assign(busy, { bufferedAmount: 9 * 1024 * 1024 });
+		const service = new CoordinatorSocketService(testDurableObjectState([reader, busy]));
+		const id = service.connectionIdFor(reader);
+		expect(() => service.sendSocketBinary(id, new ArrayBuffer(48))).toThrow("transfer_busy");
+		expect(reader.send).not.toHaveBeenCalled();
+		Object.assign(busy, { bufferedAmount: 0 });
+		expect(service.sendSocketBinary(id, new ArrayBuffer(48))).toBe(true);
+	});
+
+	it("lists and closes live sockets with one platform enumeration", () => {
+		const first = testSocket(testSession());
+		const second = testSocket(testSession());
+		const closed = testSocket(testSession(), { readyState: CLOSED });
+		const state = testDurableObjectState([first, closed, second]);
+		const service = new CoordinatorSocketService(state);
+
+		const sessions = service.listSocketSessions();
+		expect(sessions).toHaveLength(2);
+		for (const socket of sessions) socket.close(1012, "refresh sync credentials");
+
+		expect(state.getWebSockets).toHaveBeenCalledTimes(1);
+		expect(first.close).toHaveBeenCalledOnce();
+		expect(second.close).toHaveBeenCalledOnce();
+		expect(closed.close).not.toHaveBeenCalled();
+	});
+
+	it("preserves client information through subscriptions and hibernation", () => {
+		const session = testSession({ accessVersion: 3, client: { type: "cli", version: "99.0.0" } });
+		const socket = testSocket(session);
 		const state = testDurableObjectState([socket]);
 		const service = new CoordinatorSocketService(state);
 		const connectionId = service.connectionIdFor(socket);
-		service.attachSocketSession(connectionId, session);
-
-		// A fresh adapter has no in-memory connection IDs, as after hibernation.
+		const updated = { ...session, wantsStorageStatus: true };
+		service.attachSocketSession(connectionId, updated);
 		const restored = new CoordinatorSocketService(state);
-		expect(restored.readSocketSession(connectionId)).toEqual(session);
+		restored.revalidateSockets();
+		expect(restored.readSocketSession(connectionId)).toEqual(updated);
+		expect(socket.close).not.toHaveBeenCalled();
+	});
+
+	it("closes only outdated clients on wake, leaving current and legacy sessions open", () => {
+		const stale = testSocket(testSession({ client: { type: "cli", version: "0.0.0" } }));
+		const current = testSocket(testSession({ client: { type: "obsidian-plugin", version: "99.0.0" } }));
+		const legacy = testSocket(testSession());
+		const state = testDurableObjectState([stale, current, legacy]);
+		new CoordinatorSocketService(state).revalidateSockets();
+		expect(stale.close).toHaveBeenCalledExactlyOnceWith(4406, "update_required");
+		expect(stale.send).not.toHaveBeenCalled();
+		expect(current.close).not.toHaveBeenCalled();
+		expect(legacy.close).not.toHaveBeenCalled();
+	});
+
+	it("isolates a malformed client attachment from other sessions on wake", () => {
+		const malformed = testSocket(testSession({ client: { type: "cli", version: "invalid" } }));
+		const current = testSocket(testSession({ client: { type: "cli", version: "99.0.0" } }));
+		new CoordinatorSocketService(testDurableObjectState([malformed, current])).revalidateSockets();
+		expect(malformed.close).toHaveBeenCalledOnce();
+		expect(current.close).not.toHaveBeenCalled();
 	});
 
 	it.each([0, -1, 1.5, Number.NaN, "3", null])(
@@ -81,7 +128,7 @@ describe("CoordinatorSocketService", () => {
 		service.broadcastStorageStatus({ storageStatus });
 		service.broadcastPolicyUpdated({ policy, storageStatus });
 
-		const updated = { type: "policy_updated", policy, storageStatus };
+		const updated = { type: "policy_updated", policy, storageStatus, objectLimits: V3_OBJECT_LIMITS };
 		expect(watcher.send.mock.calls.map(([frame]) => JSON.parse(frame))).toEqual([
 			{ type: "storage_status_updated", storageStatus }, updated,
 		]);
@@ -131,7 +178,7 @@ describe("CoordinatorSocketService", () => {
 		expect(ignored.send).not.toHaveBeenCalled();
 	});
 
-	it("defaults displayName when reading an older socket attachment", () => {
+	it("closes a legacy attachment without session binding on wake", () => {
 		const socket = {
 			readyState: OPEN,
 			send: vi.fn(),
@@ -145,16 +192,9 @@ describe("CoordinatorSocketService", () => {
 		} as unknown as WebSocket;
 		const service = new CoordinatorSocketService(testDurableObjectState([socket]));
 
-		expect(service.readSocketSession("conn-1")).toEqual({
-			userId: "user-1",
-			localVaultId: "local-vault-1",
-			vaultId: "vault-1",
-			displayName: "",
-			wantsStorageStatus: false,
-			wantsPresence: false,
-			presenceEntryId: null,
-			presenceWatchEntryIds: [],
-		});
+		expect(service.readSocketSession("conn-1")).toBeNull();
+		service.revalidateSockets();
+		expect(socket.close).toHaveBeenCalledWith(1012, "refresh sync credentials");
 	});
 });
 
@@ -164,6 +204,8 @@ function testSession(overrides: Partial<SocketSession> = {}): SocketSession {
 		localVaultId: "local-vault-1",
 		vaultId: "vault-1",
 		displayName: "User",
+		sid: "sid-1",
+		authExpiresAt: Number.MAX_SAFE_INTEGER,
 		wantsStorageStatus: false,
 		wantsPresence: false,
 		presenceEntryId: null,
@@ -185,11 +227,14 @@ function testSocket(
 	send: ReturnType<typeof vi.fn>;
 	close: ReturnType<typeof vi.fn>;
 } {
+	let attachment: unknown = session;
 	return {
+		bufferedAmount: 0,
 		readyState,
 		send: vi.fn(),
 		close: vi.fn(),
-		deserializeAttachment: vi.fn(() => session),
+		deserializeAttachment: () => attachment,
+		serializeAttachment: (value: unknown) => { attachment = value; },
 	} as unknown as WebSocket & {
 		send: ReturnType<typeof vi.fn>;
 		close: ReturnType<typeof vi.fn>;

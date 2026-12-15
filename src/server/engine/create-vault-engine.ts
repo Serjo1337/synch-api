@@ -1,48 +1,60 @@
-import type { SyncAccessSnapshot, VerifiedVaultAccess } from "./access/decisions";
-import { CoordinatorSyncAccessService } from "./access/sync-access-service";
+import type { EngineRuntime } from "./application/ports/runtime";
+import { systemRuntime } from "./adapters/runtime";
+import type { SyncAccessSnapshot, VerifiedVaultAccess } from "./domain/access/decisions";
+import { sameSocketAuthorization } from "./domain/access/socket-policy";
+import { CoordinatorSyncAccessService } from "./application/access/sync-access-service";
 import { createOperations, type OperationConfig } from "./operations";
-import { VaultAccessError } from "./errors";
-import type { SyncTokenVerifier } from "./connections/token-verifier";
-import type { VaultSyncStatusWriter } from "./storage/health-store";
-import { CoordinatorHealthStore, type CoordinatorSocketCounter } from "./storage/sqlite/health-store";
-import type { CoordinatorStorageHandle } from "./storage/sqlite/storage-handle";
-import { SqliteSyncAccessStore } from "./storage/sqlite/sync-access-store";
-import { SqliteCoordinatorUnitOfWork } from "./storage/sqlite/unit-of-work";
-import type { SocketSession } from "./connections/session";
+import type { SyncTokenVerifier } from "./application/ports/token-verifier";
+import type { VaultSyncStatusWriter } from "./application/ports/health-store";
+import { CoordinatorHealthStore, type CoordinatorSocketCounter } from "./adapters/sqlite/health-store";
+import type { CoordinatorStorageHandle } from "./adapters/sqlite/storage-handle";
+import { SqliteSyncAccessStore } from "./adapters/sqlite/sync-access-store";
+import { SqliteCoordinatorUnitOfWork } from "./adapters/sqlite/unit-of-work";
+import { StaleSocketSessionError } from "./application/errors";
+import type { EntrySession } from "./application/ports/session";
 
 export type VaultEngineDependencies = OperationConfig & {
+	runtime?: EngineRuntime;
 	storageHandle: CoordinatorStorageHandle;
 	socketCounter: CoordinatorSocketCounter;
 	statusWriter: VaultSyncStatusWriter;
 	readAccess: (vaultId: string) => Promise<SyncAccessSnapshot>;
 	createVerifier: (requireAccess: (access: VerifiedVaultAccess) => void) => SyncTokenVerifier;
-	tokenLifetimeMs: number;
+	authorizationLifetimeMs: number;
 };
 
 export function createVaultEngine(deps: VaultEngineDependencies) {
+	const runtime = deps.runtime ?? systemRuntime;
 	const unitOfWork = new SqliteCoordinatorUnitOfWork(deps.storageHandle);
 	const { state: cursorStore } = unitOfWork.stores;
 	const healthStore = new CoordinatorHealthStore(deps.storageHandle, deps.socketCounter);
 	const syncAccess = new CoordinatorSyncAccessService(
+		runtime.now,
 		new SqliteSyncAccessStore(deps.storageHandle),
 		deps.socketGateway,
 		deps.readAccess,
-		deps.tokenLifetimeMs,
-		() => {
-			if (cursorStore.readSyncPause()) {
-				throw new VaultAccessError(503, "sync_paused", "vault sync is temporarily paused for repair");
-			}
-		},
+		deps.authorizationLifetimeMs,
+		() => cursorStore.readSyncPause() !== null,
 	);
 	const syncTokenService = deps.createVerifier((access) => syncAccess.require(access));
-	const requireSessionAccess = (session: SocketSession) =>
-		syncAccess.require({
-			vaultId: session.vaultId,
-			userId: session.userId,
-			accessVersion: session.accessVersion ?? 1,
-		});
+	const requireVaultAccess = (session: EntrySession) => syncAccess.require({
+		vaultId: session.vaultId,
+		userId: session.userId,
+		accessVersion: session.accessVersion ?? 1,
+	});
+	const requireSessionAccess = (session: EntrySession) => {
+		const now = runtime.now();
+		if (!(session.authExpiresAt > now)) {
+			// Entry requests can outlive their snapshot while waiting for admission or blob preflight.
+			const current = session.connectionId && deps.socketGateway.readSocketSession(session.connectionId);
+			if (!current || !(current.authExpiresAt > now) || !sameSocketAuthorization(session, current)) {
+				throw new StaleSocketSessionError();
+			}
+		}
+		requireVaultAccess(session);
+	};
 	return {
-		...createOperations({ ...deps, unitOfWork, healthStore, syncTokenService, requireSessionAccess }),
+		...createOperations({ ...deps, runtime, unitOfWork, healthStore, syncTokenService, requireSessionAccess, requireVaultAccess }),
 		access: {
 			authorizeSyncAccess: async (input: VerifiedVaultAccess) => syncAccess.authorizeVerified(input),
 			refreshSharing: (vaultId: string) => syncAccess.refresh(vaultId),

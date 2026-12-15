@@ -1,3 +1,5 @@
+import type { BlobObjectRepository } from "../../../engine";
+
 export type BlobUploadInput = {
 	vaultId: string;
 	blobId: string;
@@ -32,7 +34,8 @@ export type BlobStageInput = {
 	token: string | null | undefined;
 };
 
-export interface CoordinatorBlobStager {
+export interface BlobCoordinator {
+	canReadBlob(input: BlobDownloadInput): Promise<boolean>;
 	stageBlob(input: BlobStageInput): Promise<void>;
 	abortStagedBlob(input: Pick<BlobStageInput, "vaultId" | "blobId">): Promise<void>;
 }
@@ -41,15 +44,10 @@ export interface BlobObjectKeyBuilder {
 	blobObjectKey(vaultId: string, blobId: string): string;
 }
 
-export interface BlobObjectStorage {
+export interface BlobObjectStorage extends BlobObjectRepository {
 	upload(
 		key: string,
 		body: ReadableStream<Uint8Array>,
 		declaredSizeBytes: number,
 	): Promise<{ size: number; sizeMismatch: boolean }>;
-	download(key: string): Promise<ReadableStream<Uint8Array> | null>;
-	delete(key: string): Promise<void>;
-	deleteMany(keys: readonly string[]): Promise<{ failedKeys: readonly string[] }>;
-	deleteByPrefix(prefix: string): Promise<void>;
-	exists(key: string): Promise<boolean>;
 }

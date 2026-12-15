@@ -52,14 +52,32 @@ export class NodeSocketGateway extends SocketBroadcaster<WsWebSocket> implements
 		return null;
 	}
 
-	listSocketSessions(): { connectionId: string; session: SocketSession }[] {
+	listSocketSessions() {
 		return [...this.sockets].filter(([socket]) => socket.readyState === socket.OPEN)
-			.map(([, record]) => ({ connectionId: record.id, session: record.session }));
+			.map(([socket, record]) => ({
+				connectionId: record.id,
+				session: record.session,
+				close: (code: number, reason: string) => this.closeNativeSocket(socket, code, reason),
+			}));
 	}
 
 	sendSocketMessage(connectionId: string, message: ServerControlMessage): boolean {
 		const socket = this.socketFor(connectionId);
 		return socket ? this.trySend(socket, JSON.stringify(message)) : false;
+	}
+
+	async sendSocketBinary(connectionId: string, frame: ArrayBuffer, signal: AbortSignal) {
+		const socket = this.socketFor(connectionId);
+		if (!socket || !this.canSend(socket) || signal.aborted) return false;
+		// A stalled peer must not leave a frame in ws's send queue after
+		// the vault slot is released. terminate also settles pending writes.
+		const abort = () => socket.terminate();
+		signal.addEventListener("abort", abort, { once: true });
+		try {
+			return await new Promise<boolean>(resolve => socket.send(frame, error => resolve(!error)));
+		} finally {
+			signal.removeEventListener("abort", abort);
+		}
 	}
 
 	protected socketsForBroadcast() {
@@ -102,8 +120,18 @@ export class NodeSocketGateway extends SocketBroadcaster<WsWebSocket> implements
 		}
 	}
 
-	protected trySend(socket: WsWebSocket, encoded: string): boolean {
+	private canSend(socket: WsWebSocket): boolean {
 		if (socket.readyState !== socket.OPEN) return false;
+		const session = this.sockets.get(socket)?.session;
+		if (!session || !(session.authExpiresAt > Date.now())) {
+			this.closeNativeSocket(socket, 1012, "refresh sync credentials");
+			return false;
+		}
+		return true;
+	}
+
+	protected trySend(socket: WsWebSocket, encoded: string): boolean {
+		if (!this.canSend(socket)) return false;
 		try {
 			socket.send(encoded);
 			return true;

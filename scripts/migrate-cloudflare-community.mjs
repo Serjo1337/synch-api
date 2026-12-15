@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const projectDir = path.resolve(scriptDir, "..");
-const databaseName = process.env.SYNCH_D1_DATABASE_NAME ?? "synch-db-clean";
+const databaseName = process.env.SYNCH_D1_DATABASE_NAME ?? "synch-db";
 const bindingName = "DB";
 
 function runWrangler(args, options = {}) {
@@ -29,7 +29,7 @@ function runWrangler(args, options = {}) {
 }
 
 function parseJsonOutput(output) {
-	const start = output.search(/[\[{]/);
+	const start = output.search(/[[{]/);
 	if (start === -1) {
 		throw new Error("Wrangler did not return JSON output.");
 	}

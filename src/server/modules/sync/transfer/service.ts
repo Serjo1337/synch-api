@@ -1,32 +1,32 @@
+import { uuid } from "../../../platform/uuid";
 import type {
 	BlobDownloadInput,
 	BlobObjectKeyBuilder,
 	BlobObjectStorage,
 	BlobUploadInput,
 	BlobUploadResponse,
-	CoordinatorBlobStager,
+	BlobCoordinator,
 	DownloadBlob,
 	UploadBlob,
 } from "./contracts";
 import { BlobTransferApplicationError } from "./errors";
-import { isSafeBlobId } from "./id-policy";
 
 export class BlobTransferService implements UploadBlob, DownloadBlob {
 	constructor(
 		private readonly tokenVerifier: {
 			verifySyncToken(token: BlobUploadInput["token"], vaultId: string): Promise<unknown>;
 		},
-		private readonly coordinatorBlobStager: CoordinatorBlobStager,
+		private readonly coordinator: BlobCoordinator,
 		private readonly blobStorage: Pick<BlobObjectStorage, "upload" | "download">,
 		private readonly objectKeyBuilder: BlobObjectKeyBuilder,
 	) {}
 
 	async uploadBlob(input: BlobUploadInput): Promise<BlobUploadResponse> {
-		if (!isSafeBlobId(input.vaultId) || !isSafeBlobId(input.blobId)) {
+		if (!uuid.safeParse(input.vaultId).success || !uuid.safeParse(input.blobId).success) {
 			throw new BlobTransferApplicationError("invalid_id");
 		}
 		await this.tokenVerifier.verifySyncToken(input.token, input.vaultId);
-		await this.coordinatorBlobStager.stageBlob({
+		await this.coordinator.stageBlob({
 			vaultId: input.vaultId,
 			blobId: input.blobId,
 			sizeBytes: input.declaredSizeBytes,
@@ -54,7 +54,7 @@ export class BlobTransferService implements UploadBlob, DownloadBlob {
 
 	private async abortUpload(input: BlobUploadInput): Promise<void> {
 		try {
-			await this.coordinatorBlobStager.abortStagedBlob({
+			await this.coordinator.abortStagedBlob({
 				vaultId: input.vaultId,
 				blobId: input.blobId,
 			});
@@ -69,11 +69,12 @@ export class BlobTransferService implements UploadBlob, DownloadBlob {
 	}
 
 	async downloadBlob(input: BlobDownloadInput): Promise<ReadableStream<Uint8Array> | null> {
-		if (!isSafeBlobId(input.vaultId) || !isSafeBlobId(input.blobId)) {
+		if (!uuid.safeParse(input.vaultId).success || !uuid.safeParse(input.blobId).success) {
 			throw new BlobTransferApplicationError("invalid_id");
 		}
 		await this.tokenVerifier.verifySyncToken(input.token, input.vaultId);
-		return await this.blobStorage.download(
+		if (!(await this.coordinator.canReadBlob(input))) return null;
+		return this.blobStorage.download(
 			this.objectKeyBuilder.blobObjectKey(input.vaultId, input.blobId),
 		);
 	}

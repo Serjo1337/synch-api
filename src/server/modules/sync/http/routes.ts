@@ -1,3 +1,4 @@
+import { createTransferRoutes, type TransferOperations } from "../v3/routes";
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -15,12 +16,12 @@ import { mapSyncCoordinatorApplicationError } from "./error-mapper";
 
 export type CoordinatorHttpServices = Pick<CoordinatorApi,
 	| "setSyncPause" | "repairSyncState" | "readSyncPause"
-	| "stageBlob" | "abortStagedBlob" | "applyVaultPolicy" | "purgeVault"
+	| "stageBlob" | "abortStagedBlob" | "canReadBlob" | "applyVaultPolicy" | "purgeVault"
 	| "prepareSocketSession" | "completeSocketOpen" | "assertSessionAccess"
 >;
 
 export type CoordinatorSocketHandshake = {
-	openSocket(request: Request, session: SocketSession): Promise<Response>;
+	openSocket(request: Request, session: SocketSession, onOpen: () => Promise<void>): Promise<Response>;
 };
 
 const policyLimitsSchema = z.object({
@@ -31,26 +32,32 @@ const policyLimitsSchema = z.object({
 
 export function createCoordinatorApp(deps: {
 	services: CoordinatorHttpServices;
+	transfers?: TransferOperations;
 	socketHandshake: CoordinatorSocketHandshake;
 	authorize?: (token: string | null, vaultId: string) => Promise<unknown>;
 	refreshSharing?: (vaultId: string) => Promise<void>;
 	canApplyPolicy?: (vaultId: string) => Promise<boolean>;
 }) {
 	const app = new Hono();
+	if (deps.transfers) app.route("/v1/sync", createTransferRoutes(deps.transfers));
 	app.post("/internal/v1/vaults/:vaultId/sync-pause",
+		vaultParams,
 		zValidator("json", z.object({ reason: z.string().trim().min(1).max(500) })),
-		(c) => c.json(deps.services.setSyncPause(c.req.param("vaultId"), c.req.valid("json").reason)),
+		(c) => c.json(deps.services.setSyncPause(c.req.valid("param").vaultId, c.req.valid("json").reason)),
 	);
-	app.post("/internal/v1/vaults/:vaultId/sync-resume", (c) =>
-		c.json(deps.services.setSyncPause(c.req.param("vaultId"), null)),
+	app.post("/internal/v1/vaults/:vaultId/sync-resume", vaultParams, (c) =>
+		c.json(deps.services.setSyncPause(c.req.valid("param").vaultId, null)),
 	);
-	app.post("/internal/v1/vaults/:vaultId/authorize", async (c) => {
+	app.post("/internal/v1/vaults/:vaultId/sync-resume-client", vaultParams, (c) =>
+		c.json(deps.services.setSyncPause(c.req.valid("param").vaultId, null, "client")),
+	);
+	app.post("/internal/v1/vaults/:vaultId/authorize", vaultParams, async (c) => {
 		if (!deps.authorize) return c.json({ error: "access_unavailable" }, 503);
-		await deps.authorize(readSyncTokenFromRequest(c.req.raw), c.req.param("vaultId"));
+		await deps.authorize(readSyncTokenFromRequest(c.req.raw), c.req.valid("param").vaultId);
 		return c.json({ ok: true });
 	});
-	app.post("/internal/v1/vaults/:vaultId/sharing-refresh", async (c) => {
-		await deps.refreshSharing?.(c.req.param("vaultId"));
+	app.post("/internal/v1/vaults/:vaultId/sharing-refresh", vaultParams, async (c) => {
+		await deps.refreshSharing?.(c.req.valid("param").vaultId);
 		return c.json({ ok: true });
 	});
 
@@ -72,6 +79,14 @@ export function createCoordinatorApp(deps: {
 		},
 	);
 
+	/** @deprecated Only the v2 blob GET needs this check. V3 authorizes reads by revision. */
+	app.get("/internal/v1/vaults/:vaultId/blobs/:blobId", blobParams, async (c) => {
+		const { vaultId, blobId } = c.req.valid("param");
+		const allowed = await deps.services.canReadBlob(vaultId, blobId, readSyncTokenFromRequest(c.req.raw));
+		return new Response(null, { status: allowed ? 204 : 404 });
+	});
+
+	/** @deprecated Only the v2 blob PUT stages uploads here. Use v3 transfers. */
 	app.put(
 		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",
 		blobParams,
@@ -99,6 +114,7 @@ export function createCoordinatorApp(deps: {
 		},
 	);
 
+	/** @deprecated Keep until in-flight v2 uploads have finished or aborted. */
 	app.delete(
 		"/internal/v1/vaults/:vaultId/blobs/:blobId/stage",
 		blobParams,
@@ -121,7 +137,7 @@ export function createCoordinatorApp(deps: {
 		async (c) => {
 			const { vaultId } = c.req.valid("param");
 			const body = c.req.valid("json");
-			await deps.refreshSharing?.(c.req.param("vaultId"));
+			await deps.refreshSharing?.(vaultId);
 			if (deps.canApplyPolicy && !(await deps.canApplyPolicy(vaultId)))
 				return c.json({ applied: false });
 			const result = await deps.services.applyVaultPolicy(vaultId, body.limits);
@@ -160,9 +176,7 @@ export function createCoordinatorApp(deps: {
 				vaultId,
 			);
 			deps.services.assertSessionAccess(session);
-			const response = await deps.socketHandshake.openSocket(request, session);
-			await deps.services.completeSocketOpen();
-			return response;
+			return deps.socketHandshake.openSocket(request, session, () => deps.services.completeSocketOpen(session));
 		},
 	);
 	app.notFound((c) =>

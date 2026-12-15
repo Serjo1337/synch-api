@@ -1,6 +1,7 @@
+import { usesContentRefs } from "./websocket/requests";
+import { createSocketFiles } from "./v3/socket-transfer";
 import { SyncCoordinatorApplicationError, type SocketSession, type VaultOperations } from "../../engine";
 import type {
-	CommitMutationMessage,
 	CommitMutationsMessage,
 	ListDeletedEntriesMessage,
 	ListEntryStatesMessage,
@@ -10,7 +11,6 @@ import type {
 	RestoreEntryVersionsMessage,
 } from "./websocket/requests";
 import type {
-	CommitMutationResult,
 	CommitMutationsResult,
 	DeletedEntriesListedMessage,
 	DeletedEntriesPurgeResult,
@@ -22,15 +22,28 @@ import type {
 
 export type CoordinatorApi = ReturnType<typeof createCoordinatorApi>;
 
+function commitResponse(
+	requestId: string,
+	{ cursor, results, broadcastCursor }: Awaited<ReturnType<VaultOperations["entries"]["commitV3" | "commit"]>>,
+): CommitMutationsResult {
+	return {
+		message: { type: "commit_mutations_committed", requestId, cursor, results },
+		broadcastCursor,
+	};
+}
+
 /** Preserve the coordinator RPC and WebSocket envelopes at the transport boundary. */
 export function createCoordinatorApi({
 	entries,
+	uploads,
+	downloads,
 	blobs,
 	vault,
 	connections,
 	maintenance,
 }: VaultOperations) {
 	return {
+		files: createSocketFiles({ entries, uploads, downloads }),
 		setSyncPause: vault.setSyncPause,
 		readSyncPause: vault.readSyncPause,
 		repairSyncState: vault.repair,
@@ -38,10 +51,13 @@ export function createCoordinatorApi({
 		purgeVault: vault.purge,
 		stageBlob: blobs.stage,
 		abortStagedBlob: blobs.abort,
+		canReadBlob: blobs.canRead,
 		deleteBlob: blobs.delete,
 		runGc: blobs.runGc,
 		requireAccess: connections.requireAccess,
 		hello: connections.hello,
+		prepareRenewal: connections.prepareRenewal,
+		reauthenticateAfterMs: connections.reauthenticateAfterMs,
 		storageStatus: vault.storageStatus,
 		detachLocalVault: connections.detach,
 		prepareSocketSession: connections.prepare,
@@ -53,67 +69,41 @@ export function createCoordinatorApi({
 			await maintenance.flushSummary(...args);
 		},
 
-		listEntryStates(_session: SocketSession, input: ListEntryStatesMessage): EntryStatesListedMessage {
-			return { type: "entry_states_listed", requestId: input.requestId, ...entries.listStates(input) };
+		async listEntryStates(session: SocketSession, input: ListEntryStatesMessage): Promise<EntryStatesListedMessage> {
+			return { type: "entry_states_listed", requestId: input.requestId, ...await entries.listStates(session, input) };
 		},
 		async listEntryVersions(
-			_session: SocketSession,
+			session: SocketSession,
 			input: ListEntryVersionsMessage,
 		): Promise<EntryVersionsListedMessage> {
 			return {
 				type: "entry_versions_listed",
 				requestId: input.requestId,
-				...entries.listVersions(input),
+				...await entries.listVersions(session, input),
 			};
 		},
 		async listDeletedEntries(
-			_session: SocketSession,
+			session: SocketSession,
 			input: ListDeletedEntriesMessage,
 		): Promise<DeletedEntriesListedMessage> {
 			return {
 				type: "deleted_entries_listed",
 				requestId: input.requestId,
-				...entries.listDeleted(input),
+				...await entries.listDeleted(session, input),
 			};
 		},
-		async commitMutations(
-			session: SocketSession,
-			input: CommitMutationsMessage,
-		): Promise<CommitMutationsResult> {
-			const { cursor, results, broadcastCursor } = await entries.commit(session, input);
+		queueCommit(session: SocketSession, { mutations, requestId }: CommitMutationsMessage) {
+			if (!usesContentRefs(mutations) || !mutations.some(m => m.transferId)) return;
+			const queued = entries.queueCommitV3(session, mutations);
 			return {
-				message: { type: "commit_mutations_committed", requestId: input.requestId, cursor, results },
-				broadcastCursor,
+				release: queued.release,
+				run: async (current: SocketSession) => commitResponse(requestId, await queued.run(current)),
 			};
 		},
-		async commitMutation(
-			session: SocketSession,
-			{ requestId, mutation }: CommitMutationMessage,
-		): Promise<CommitMutationResult> {
-			const {
-				results: [result],
-				broadcastCursor,
-			} = await entries.commit(session, { mutations: [mutation] });
-			if (!result) throw new Error("commit batch returned no result");
-			if (result.status === "accepted") {
-				const { cursor, entryId, revision } = result;
-				return {
-					message: { type: "commit_accepted", requestId, cursor, entryId, revision },
-					broadcastCursor,
-				};
-			}
-			const { code, message, expectedBaseRevision, receivedBaseRevision } = result;
-			return {
-				message: {
-					type: "commit_rejected",
-					requestId,
-					code,
-					message,
-					expectedBaseRevision,
-					receivedBaseRevision,
-				},
-				broadcastCursor: null,
-			};
+		async commitMutations(session: SocketSession, { mutations, requestId }: CommitMutationsMessage) {
+			return commitResponse(requestId, usesContentRefs(mutations)
+				? await entries.commitV3(session, { mutations })
+				: await entries.commit(session, { mutations }));
 		},
 		async restoreEntryVersions(
 			session: SocketSession,
@@ -144,7 +134,7 @@ export function createCoordinatorApi({
 						: { message: result.message };
 				throw new SyncCoordinatorApplicationError(result.code, details);
 			}
-			const { status, ...restored } = result;
+			const { status: _status, ...restored } = result;
 			return {
 				message: { type: "entry_version_restored", requestId: input.requestId, ...restored },
 				broadcastCursor,
@@ -154,10 +144,9 @@ export function createCoordinatorApi({
 			session: SocketSession,
 			input: PurgeDeletedEntriesMessage,
 		): Promise<DeletedEntriesPurgeResult> {
-			const { results, candidateBlobIds } = await entries.purge(session, input);
+			const { results } = await entries.purge(session, input);
 			return {
 				message: { type: "deleted_entries_purged", requestId: input.requestId, results },
-				candidateBlobIds,
 			};
 		},
 	};
