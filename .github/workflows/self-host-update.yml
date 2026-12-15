@@ -55,22 +55,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run build:cloudflare:community
 
-      - name: Deploy and verify Synch
-        if: steps.sync.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
-        env:
-          CLOUDFLARE_ACCOUNT_ID: a3a78ba2efcb7f02e3993abed241a75e
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::notice::Cloudflare deployment skipped. Set the CLOUDFLARE_API_TOKEN repository secret to deploy from this workflow."
-            exit 0
-          fi
-          pnpm exec wrangler deploy --env "" --no-experimental-provision
-          pnpm exec wrangler d1 migrations apply DB --remote --env ""
-          curl --fail --silent --show-error --retry 4 --retry-all-errors --max-time 15 https://synch.serhix.com/health |
-            node -e 'const fs = require("node:fs"); if (JSON.parse(fs.readFileSync(0, "utf8")).ok !== true) process.exit(1);'
-
+      # Cloudflare Workers Builds deploys validated changes pushed to main.
       - name: Commit and push the verified update
         if: steps.sync.outputs.changed == 'true'
         env:
