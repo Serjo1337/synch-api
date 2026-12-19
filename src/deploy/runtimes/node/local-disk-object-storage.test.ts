@@ -176,4 +176,43 @@ describe("LocalDiskBlobObjectStorage", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	it("handles concurrent putCiphertext writes and recreates directories after deleteByPrefix", async () => {
+		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-concurrent-"));
+		const storage = new LocalDiskBlobObjectStorage(dir);
+		await storage.initialize();
+
+		const keys = Array.from({ length: 16 }, (_, i) => `vault-1/v3/blocks/blob-${i}/gen-${i}`);
+		await Promise.all(
+			keys.map((key, i) => storage.putCiphertext(key, new Uint8Array([i, i + 1, i + 2, i + 3]))),
+		);
+		for (const [i, key] of keys.entries()) {
+			const bytes = new Uint8Array(await new Response(await storage.download(key)).arrayBuffer());
+			expect(bytes).toEqual(new Uint8Array([i, i + 1, i + 2, i + 3]));
+		}
+
+		await storage.deleteByPrefix("vault-1/");
+		expect(await storage.exists(keys[0])).toBe(false);
+		expect(await storage.download(keys[0])).toBeNull();
+
+		// Re-creating the same vault prefix must recreate directories and re-sync ancestors cleanly.
+		await storage.putCiphertext(keys[0], new Uint8Array([9, 8, 7, 6]));
+		const restored = new Uint8Array(await new Response(await storage.download(keys[0])).arrayBuffer());
+		expect(restored).toEqual(new Uint8Array([9, 8, 7, 6]));
+	});
+
+	it("recovers if a cached target directory is removed externally before rename", async () => {
+		dir = mkdtempSync(path.join(tmpdir(), "synch-blob-recover-dir-"));
+		const storage = new LocalDiskBlobObjectStorage(dir);
+		await storage.initialize();
+
+		const firstKey = "vault-1/v3/blocks/blob-1/gen-1";
+		const secondKey = "vault-1/v3/blocks/blob-2/gen-2";
+		await storage.putCiphertext(firstKey, new Uint8Array([1, 2, 3]));
+		rmSync(path.join(dir, "vault-1/.v3/blocks"), { recursive: true, force: true });
+
+		await storage.putCiphertext(secondKey, new Uint8Array([4, 5, 6]));
+		const bytes = new Uint8Array(await new Response(await storage.download(secondKey)).arrayBuffer());
+		expect(bytes).toEqual(new Uint8Array([4, 5, 6]));
+	});
 });
