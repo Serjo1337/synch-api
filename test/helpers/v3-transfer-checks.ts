@@ -52,6 +52,7 @@ export function transferChecks(setup: SyncFixture) {
 			expect((await peer.direct(blobId, entryId, revision === 3 ? 2 : 3)).status).toBe(409);
 			const url = `roots/${blobId}/objects/${blobId}?entryId=${entryId}&revision=${revision}`;
 			expect((await peer.send(url + "&pageId=" + id())).status).toBe(400);
+			expect((await peer.send(url + "&maxBytes=48")).status).toBe(400);
 			expect((await peer.send(url, "HEAD")).status).toBe(405);
 			expect((await peer.send(`roots/${blobId}/reads/${id()}`, "PUT", JSON.stringify({ entryId, revision }))).status).toBe(409);
 		}
