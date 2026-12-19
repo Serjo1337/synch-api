@@ -50,6 +50,13 @@ describe("billing routes", () => {
 		["portal", { returnPath: "billing" }],
 		["portal", { returnPath: "https://external.example/billing" }],
 		["portal", { returnPath: "//external.example/billing" }],
+		["portal", { returnPath: "/\\example.com/landing" }],
+		["portal", { returnPath: "/\t/example.com/landing" }],
+		["portal", { returnPath: "/\n/example.com/landing" }],
+		["portal", { returnPath: "/\r/example.com/landing" }],
+		["portal", { returnPath: "/billing\\redirect" }],
+		["portal", { returnPath: "/billing\u0000" }],
+		["portal", { returnPath: "/billing\u007F" }],
 	] as const)("rejects invalid %s input before billing calls (%j)", async (action, body) => {
 		authMocks.readSession.mockResolvedValueOnce(signedIn);
 		const billingService = fakeBillingService();
@@ -226,6 +233,27 @@ describe("billing routes", () => {
 		expect(response.status).toBe(404);
 		await expect(response.json()).resolves.toMatchObject({
 			error: "billing_customer_not_found",
+		});
+	});
+
+	it("maps billing application bad_request errors to HTTP 400", async () => {
+		authMocks.readSession.mockResolvedValueOnce(signedIn);
+		const billingService = fakeBillingService({
+			createCustomerPortalSession: vi.fn(async () => {
+				throw new BillingApplicationError("bad_request");
+			}),
+		});
+		const app = createTestApp(billingService);
+
+		const response = await app.request("/v1/billing/portal", {
+			method: "POST",
+			headers: { origin: trustedOrigin, "content-type": "application/json" },
+			body: JSON.stringify({ returnPath: "/ko/billing" }),
+		});
+
+		expect(response.status).toBe(400);
+		await expect(response.json()).resolves.toMatchObject({
+			error: "bad_request",
 		});
 	});
 });

@@ -8,6 +8,7 @@ import {
 	SUBSCRIPTION_BILLING_INTERVALS,
 	SUBSCRIPTION_PLAN_IDS,
 } from "../subscription";
+import { isValidBillingPortalReturnPath } from "./customer-portal";
 import type { BillingService } from "./service";
 
 const organizationId = z.string().min(1).optional();
@@ -50,7 +51,7 @@ export function registerBillingRoutes(
 		const { organizationId, returnPath } = await readBillingRequest(
 			c.req.raw, portalRequest, "invalid billing portal request", true,
 		);
-		if (!returnPath.startsWith("/") || returnPath.startsWith("//")) {
+		if (!isValidBillingPortalReturnPath(returnPath)) {
 			throw apiError(400, "bad_request", "invalid billing portal return path");
 		}
 		return c.json(await billingService.createCustomerPortalSession(

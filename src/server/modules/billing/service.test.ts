@@ -606,6 +606,71 @@ describe("createBillingOperations", () => {
 		);
 	});
 
+	it("preserves query parameters on valid same-origin portal return paths", async () => {
+		polarMocks.createPolarCustomerPortalSession.mockResolvedValueOnce({
+			url: "https://polar.example/portal",
+		});
+		const service = createBillingService(fakeBillingRepository({
+			defaultOrganizationId: "org-1",
+			polarCustomerId: "customer-1",
+			subscriptions: [],
+		}));
+
+		await expect(
+			service.createCustomerPortalSession("user-1", "/ko/billing?tab=invoices"),
+		).resolves.toEqual({
+			url: "https://polar.example/portal",
+		});
+		expect(polarMocks.createPolarCustomerPortalSession).toHaveBeenCalledWith({
+			polarCustomerId: "customer-1",
+			returnUrl: "https://synch.example/ko/billing?tab=invoices",
+		});
+	});
+
+	it.each([
+		"/\\example.com/landing",
+		"/\t/example.com/landing",
+		"/\n/example.com/landing",
+		"/\r/example.com/landing",
+		"//example.com/landing",
+		"https://example.com/landing",
+		"/billing\\redirect",
+		"/billing\u0000",
+		"/billing\u007F",
+	])("rejects unsafe customer portal return path (%j)", async (returnPath) => {
+		const service = createBillingService(fakeBillingRepository({
+			defaultOrganizationId: "org-1",
+			polarCustomerId: "customer-1",
+			subscriptions: [],
+		}));
+
+		await expect(
+			service.createCustomerPortalSession("user-1", returnPath),
+		).rejects.toMatchObject({
+			code: "bad_request",
+		});
+		expect(polarMocks.createPolarCustomerPortalSession).not.toHaveBeenCalled();
+	});
+
+	it("rejects customer portal sessions cleanly when return URL parsing fails", async () => {
+		const service = createBillingService(
+			fakeBillingRepository({
+				defaultOrganizationId: "org-1",
+				polarCustomerId: "customer-1",
+				subscriptions: [],
+			}),
+			undefined,
+			{ wwwBaseUrl: "not-a-valid-url" },
+		);
+
+		await expect(
+			service.createCustomerPortalSession("user-1", "/ko/billing"),
+		).rejects.toMatchObject({
+			code: "bad_request",
+		});
+		expect(polarMocks.createPolarCustomerPortalSession).not.toHaveBeenCalled();
+	});
+
 	it("rejects customer portal sessions when the user has no organization", async () => {
 		const service = createBillingService(fakeBillingRepository({
 			defaultOrganizationId: null,

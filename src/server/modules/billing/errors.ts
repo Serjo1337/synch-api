@@ -10,7 +10,8 @@ export type BillingApplicationErrorCode =
 	| "billing_email_unavailable"
 	| "subscription_canceled"
 	| "payment_failed"
-	| "subscription_locked";
+	| "subscription_locked"
+	| "bad_request";
 
 export class BillingApplicationError extends Error {
 	readonly name = "BillingApplicationError";
