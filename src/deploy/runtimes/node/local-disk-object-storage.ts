@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createWriteStream } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -9,18 +9,35 @@ import type { BlobObjectStorage } from "../../../server/modules/sync";
 import { ciphertextReader } from "./ciphertext-stream";
 import { consumeUploadBody } from "./upload-body";
 
+type DirSyncState = {
+	queued?: PromiseWithResolvers<void>;
+};
+
 export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
+	private readonly rootDir: string;
+	private readonly uploadsDirPath: string;
+	private readonly existingDirs = new Set<string>();
+	private readonly durableDirs = new Set<string>();
+	private readonly dirSyncs = new Map<string, DirSyncState>();
+	private directoryEpoch = 0;
+
 	private get uploadsDir(): string {
-		return path.join(path.resolve(this.baseDir), ".uploads");
+		return this.uploadsDirPath;
 	}
 
-	constructor(private readonly baseDir: string) {}
+	constructor(private readonly baseDir: string) {
+		this.rootDir = path.resolve(baseDir);
+		this.uploadsDirPath = path.join(this.rootDir, ".uploads");
+	}
 
 	/** Single-server storage: call before accepting requests, never during uploads.
 	 * Keep parts inside the blob directory so mount points and symlinks also
 	 * keep the final rename on the same filesystem. */
 	async initialize(): Promise<void> {
-		await mkdir(this.uploadsDir, { recursive: true });
+		this.directoryEpoch += 1;
+		this.existingDirs.clear();
+		this.durableDirs.clear();
+		await this.ensureDir(this.uploadsDir);
 		for (const entry of await readdir(this.uploadsDir, { withFileTypes: true })) {
 			if (entry.isFile() && entry.name.endsWith(".part")) {
 				await rm(path.join(this.uploadsDir, entry.name));
@@ -36,13 +53,13 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 		let published = false;
 		return {
 			prepare: async (_key: string, size: number, checksum: Uint8Array) => {
-				await mkdir(this.uploadsDir, { recursive: true });
+				await this.ensureDir(this.uploadsDir);
 				await writeFile(temporaryPath, reader.chunks(size, checksum), { flag: "wx", flush: true });
 			},
 			put: async (key: string) => {
 				const target = this.resolveKeyPath(key);
-				await mkdir(path.dirname(target), { recursive: true });
-				await rename(temporaryPath, target);
+				await this.ensureDir(path.dirname(target));
+				await this.renameIntoPlace(temporaryPath, target);
 				published = true;
 				await this.ensureDurable(key);
 				return "stored" as const;
@@ -69,17 +86,25 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 		// Persist the rename and the links to any newly created ancestors.
 		// Concurrent mkdir calls can each observe directories created by another
 		// writer, so neither writer can rely on its own mkdir result alone.
-		const root = path.resolve(this.baseDir);
-		let directory = path.dirname(this.resolveKeyPath(key));
-		for (;;) {
-			const handle = await open(directory, "r");
-			try {
-				await handle.sync();
-			} finally {
-				await handle.close();
+		// Only record an ancestor as durable after its parent directory fsync
+		// completes, and coalesce concurrent fsyncs on the same directory via
+		// group commit so every caller observes a sync started after its rename.
+		const epoch = this.directoryEpoch;
+		const leafDir = path.dirname(this.resolveKeyPath(key));
+		const unconfirmed: string[] = [];
+		for (let directory = leafDir; directory !== this.rootDir && !this.durableDirs.has(directory); directory = path.dirname(directory)) {
+			unconfirmed.push(directory);
+		}
+		if (unconfirmed.length === 0) {
+			await this.syncDirectory(leafDir);
+			return;
+		}
+		const dirsToSync = [leafDir, ...unconfirmed.map(directory => path.dirname(directory))];
+		await Promise.all(dirsToSync.map(directory => this.syncDirectory(directory)));
+		if (this.directoryEpoch === epoch) {
+			for (const directory of unconfirmed) {
+				this.durableDirs.add(directory);
 			}
-			if (directory === root) return;
-			directory = path.dirname(directory);
 		}
 	}
 
@@ -102,17 +127,77 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 
 	private async writeAtomically(key: string, write: (temporaryPath: string) => Promise<boolean>) {
 		const filePath = this.resolveKeyPath(key);
-		await mkdir(path.dirname(filePath), { recursive: true });
-		await mkdir(this.uploadsDir, { recursive: true });
+		await Promise.all([
+			this.ensureDir(path.dirname(filePath)),
+			this.ensureDir(this.uploadsDir),
+		]);
 		const temporaryPath = this.partPath();
 		let completed = false;
 		try {
 			if (!await write(temporaryPath)) return false;
-			await rename(temporaryPath, filePath);
+			await this.renameIntoPlace(temporaryPath, filePath);
 			completed = true;
 			return true;
 		} finally {
 			if (!completed) await this.discardPart(temporaryPath);
+		}
+	}
+
+	private async renameIntoPlace(temporaryPath: string, filePath: string): Promise<void> {
+		try {
+			await rename(temporaryPath, filePath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			const targetDir = path.dirname(filePath);
+			this.existingDirs.delete(targetDir);
+			this.durableDirs.delete(targetDir);
+			await this.ensureDir(targetDir);
+			await rename(temporaryPath, filePath);
+		}
+	}
+
+	private async ensureDir(directory: string): Promise<void> {
+		if (this.existingDirs.has(directory)) return;
+		const epoch = this.directoryEpoch;
+		await mkdir(directory, { recursive: true });
+		if (this.directoryEpoch === epoch) {
+			this.existingDirs.add(directory);
+		}
+	}
+
+	private invalidateDirectoryPrefix(target: string): void {
+		this.directoryEpoch += 1;
+		const prefix = target + path.sep;
+		for (const dir of this.existingDirs) {
+			if (dir === target || dir.startsWith(prefix)) this.existingDirs.delete(dir);
+		}
+		for (const dir of this.durableDirs) {
+			if (dir === target || dir.startsWith(prefix)) this.durableDirs.delete(dir);
+		}
+	}
+
+	private syncDirectory(directory: string): Promise<void> {
+		const current = this.dirSyncs.get(directory);
+		if (current) {
+			current.queued ??= Promise.withResolvers<void>();
+			return current.queued.promise;
+		}
+		const state: DirSyncState = {};
+		this.dirSyncs.set(directory, state);
+		return this.runSyncLoop(directory, state);
+	}
+
+	private async runSyncLoop(directory: string, state: DirSyncState): Promise<void> {
+		try {
+			await fsyncDirectory(directory);
+		} finally {
+			const next = state.queued;
+			if (next) {
+				state.queued = undefined;
+				void this.runSyncLoop(directory, state).then(next.resolve, next.reject);
+			} else {
+				this.dirSyncs.delete(directory);
+			}
 		}
 	}
 
@@ -128,10 +213,21 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 
 	async download(key: string): Promise<ReadableStream<Uint8Array> | null> {
 		const filePath = this.resolveKeyPath(key);
-		if (!(await pathExists(filePath))) {
-			return null;
+		let handle;
+		try {
+			handle = await open(filePath, "r");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				return null;
+			}
+			throw error;
 		}
-		return Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream<Uint8Array>;
+		try {
+			return Readable.toWeb(handle.createReadStream()) as unknown as ReadableStream<Uint8Array>;
+		} catch (error) {
+			await handle.close().catch(() => {});
+			throw error;
+		}
 	}
 
 	async delete(key: string): Promise<void> {
@@ -148,7 +244,10 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 	}
 
 	async deleteByPrefix(prefix: string): Promise<void> {
-		await rm(this.resolveKeyPath(prefix), { recursive: true, force: true });
+		const target = this.resolveKeyPath(prefix);
+		this.invalidateDirectoryPrefix(target);
+		await rm(target, { recursive: true, force: true });
+		this.invalidateDirectoryPrefix(target);
 	}
 
 	async exists(key: string): Promise<boolean> {
@@ -169,7 +268,7 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 				? `${vault}/.v3/${directory}/${id}.${generation}`
 				: `${vault}/.v3/${segments.slice(2).join("/")}`;
 		}
-		const resolvedBase = path.resolve(this.baseDir);
+		const resolvedBase = this.rootDir;
 		const resolved = path.resolve(resolvedBase, diskKey);
 		if (resolved !== resolvedBase && !resolved.startsWith(resolvedBase + path.sep)) {
 			throw new Error(`blob key escapes storage base directory: ${key}`);
@@ -178,6 +277,15 @@ export class LocalDiskBlobObjectStorage implements BlobObjectStorage {
 			throw new Error("blob key targets reserved storage directory");
 		}
 		return resolved;
+	}
+}
+
+async function fsyncDirectory(directory: string): Promise<void> {
+	const handle = await open(directory, "r");
+	try {
+		await handle.sync();
+	} finally {
+		await handle.close();
 	}
 }
 
