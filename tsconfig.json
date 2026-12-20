@@ -38,7 +38,11 @@
 		"skipLibCheck": true,
 		"types": [
 			"./worker-configuration.d.ts",
-			"node"
+			"node",
+			"bun-types/bun",
+			"bun-types/bun.ns",
+			"bun-types/serve",
+			"bun-types/sqlite"
 		]
 	},
 	"include": [

@@ -44,14 +44,17 @@ const reauthenticateMessageSchema = z.object({
 	token: nonEmptyString,
 });
 
-const helloMessageSchema = z.object({
+export const legacyHelloMessageSchema = z.strictObject({
 	type: z.literal("hello"),
 	requestId: nonEmptyString,
 	lastKnownCursor: nonNegativeInteger,
-	// Legacy plugins omit both fields until the v3 cutover.
-	clientType: z.enum(CLIENT_KINDS).optional(),
-	clientVersion: z.string().refine(isStrictSemver).optional(),
-}).refine(message => (message.clientType === undefined) === (message.clientVersion === undefined));
+});
+
+const helloMessageSchema = z.object({
+	...legacyHelloMessageSchema.shape,
+	clientType: z.enum(CLIENT_KINDS),
+	clientVersion: z.string().refine(isStrictSemver),
+});
 
 const legacyBatch = z.array(commitMutationPayloadSchema).min(1).max(MAX_COMMIT_MUTATIONS);
 const contentBatch = z.array(v3MutationSchema).min(1).max(MAX_COMMIT_MUTATIONS);

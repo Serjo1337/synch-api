@@ -26,10 +26,10 @@ export function createPolarWebhookPlugin(
 		if (!organizationId) {
 			return;
 		}
-		await store.upsertPolarSubscription(
+		const stored = await store.upsertPolarSubscription(
 			toPolarSubscriptionUpsertInput(payload.data, organizationId),
 		);
-		await config.onSubscriptionUpsert?.(organizationId);
+		if (stored) await config.onSubscriptionUpsert?.(organizationId);
 	};
 
 	return polar({
@@ -38,6 +38,7 @@ export function createPolarWebhookPlugin(
 			webhooks({
 				secret: config.webhookSecret,
 				onSubscriptionUpdated: handleSubscription,
+				onSubscriptionRevoked: handleSubscription,
 			}),
 		],
 	});

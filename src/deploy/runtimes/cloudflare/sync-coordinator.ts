@@ -4,7 +4,7 @@ import type { CoordinatorApi, UploadSource } from "../../../server/modules/sync"
 import type { VaultAccessDecision, VerifiedVaultAccess } from "../../../server/engine";
 import { SyncCoordinatorApplicationError, VaultAccessError } from "../../../server/engine";
 import { apiError } from "../../../server/http/errors";
-import { coordinatorWriteSchemas, decodeSocketMessage, isSocketDecodeError } from "../../../server/modules/sync";
+import { coordinatorWriteSchemas, decodeSocketRequest } from "../../../server/modules/sync";
 import { formatLogError, formatRequestForLog } from "../../../server/platform/logging";
 import { createCoordinatorRuntime, type CoordinatorPolicyFactory } from "./coordinator";
 import type { CloudflareRuntimeEnv } from "./config";
@@ -69,11 +69,8 @@ export abstract class CloudflareSyncCoordinator extends DurableObject<Cloudflare
 			connectionId = this.runtime.socketGateway.connectionIdFor(ws);
 			await this.runtime.ready;
 			if (!connectionId) return;
-			const parsed = decodeSocketMessage(message);
-			if (isSocketDecodeError(parsed)) {
-				this.runtime.socketGateway.sendSocketMessage(connectionId, parsed);
-				return;
-			}
+			const parsed = decodeSocketRequest(this.runtime.socketGateway, connectionId, message);
+			if (!parsed) return;
 			await this.runtime.socketMessageHandler.handle(connectionId, parsed);
 		} catch (error) {
 			this.logError("webSocketMessage", error);
@@ -318,7 +315,6 @@ function rpcErrorStatus(code: string): 400 | 403 | 404 | 409 | 413 {
 			return 403;
 		case "not_found":
 			return 404;
-		case "file_too_large":
 		case "quota_exceeded":
 			return 413;
 		default:

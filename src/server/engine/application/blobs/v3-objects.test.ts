@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/node/storage-handle";
+import { openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle } from "../../../../deploy/runtimes/bun/storage-handle";
 import { createBlobDeletion } from "./deletion";
 import { BlobOperationLocks } from "./operation-locks";
 import { testId } from "../../../../../test/helpers/uuid";
@@ -100,6 +100,24 @@ it("keeps a shared page intact through parent expiry and revives its whole subtr
 	await advance(grace);
 	expect(usage()).toBe(0);
 	expect(db.select().from(blobs).all()).toEqual([]);
+});
+
+it("skips unchanged transfer counters on block reuse but still extends an older deadline", async () => {
+	const { start, clock, handle, work } = await fixture();
+	const upload = start(m, "page", 2);
+	upload.attach(m, [page(p, 2), page(q, 2)]);
+	const ids = [b, testId("shared-second")].sort();
+	upload.attach(p, ids.map(id => block(id)));
+	handle.exec(`CREATE TRIGGER reject_noop BEFORE UPDATE ON transfers
+		WHEN OLD.declared_members = NEW.declared_members AND OLD.missing_count = NEW.missing_count
+			AND OLD.phase = NEW.phase AND OLD.expires_at = NEW.expires_at
+		BEGIN SELECT RAISE(ABORT, 'redundant transfer update'); END`);
+	upload.attach(q, [block(ids[0], "reuse")]);
+	clock.advanceTo(clock.now() + 1);
+	upload.attach(q, [block(ids[1], "reuse")], 1);
+	expect(work.stores.uploads.read(upload.transferId)).toMatchObject({
+		declaredMembers: 2, missingCount: 5, expiresAt: clock.now() + V3_UPLOAD_IDLE_MS,
+	});
 });
 
 it("charges a staged block once across two pages, freezes confirmed pages and fences other uploads", async () => {
@@ -460,8 +478,8 @@ it("recovers a claim from a reopened file with no in-memory state", async () => 
 	const claims = work.run(stores => claimForDeletion(stores, [m],
 		(id, physical) => blobObjectKey(vaultId, id, physical), clock.now()));
 	expect(claims).toEqual([]);
-	const file = sqlite.name;
-	sqlite.close();
+	const file = sqlite.filename;
+	sqlite.close(true);
 	const connection = openExclusiveSqliteConnection(file);
 	try {
 		const handle = new SqliteCoordinatorStorageHandle(connection);
@@ -475,9 +493,9 @@ it("recovers a claim from a reopened file with no in-memory state", async () => 
 		for (let i = 1; i <= 3; i++) await deletion.collectBatch(vaultId, clock.now() + i, clock.now() + i);
 		expect(restored.work.stores.state.readStorageUsedBytes()).toBe(0);
 		expect(restored.read(m)).toBeNull();
-		expect(connection.pragma("foreign_key_check")).toEqual([]);
+		expect(connection.query("PRAGMA foreign_key_check").all()).toEqual([]);
 	} finally {
-		connection.close();
+		connection.close(true);
 	}
 });
 

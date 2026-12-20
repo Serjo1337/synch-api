@@ -78,6 +78,20 @@
       "when": 1797296383836,
       "tag": "0010_sync_v3_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797756043283,
+      "tag": "0011_read_transfer_root",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797775817170,
+      "tag": "0012_remove_file_size_limit",
+      "breakpoints": true
     }
   ]
 }
