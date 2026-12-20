@@ -215,7 +215,7 @@ it("adds the still-undeclared blocks of earlier root batches to the page forecas
 it.each([0, 64])("runs the same bounded GC pause for metadata pressure with payload quota %i", async limit => {
 	const f = await fixture();
 	await f.engine.vault.applyPolicy(author.vaultId, {
-		storageLimitBytes: limit, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+		storageLimitBytes: limit, versionHistoryRetentionDays: 1,
 	});
 	const discarded = uploadPlan("discarded");
 	await f.uploads.begin(author, discarded);
@@ -239,8 +239,8 @@ it("keeps a busy initial sync bounded without accumulating closed direct leases"
 	f.blobStorage.download.mockImplementation(async () => new Response(new Uint8Array(64)).body);
 	f.usedBytes.mockImplementation(() => handle.databaseBytes());
 	const baseline = handle.databaseBytes();
-	const pageSize = f.sqlite.sqlite.pragma("page_size", { simple: true }) as number;
-	f.sqlite.sqlite.pragma("max_page_count = " + (baseline / pageSize + 8));
+	const pageSize = f.sqlite.sqlite.query("PRAGMA page_size").values()[0][0] as number;
+	f.sqlite.sqlite.exec("PRAGMA max_page_count = " + (baseline / pageSize + 8));
 	for (let i = 0; i < 200; i++) {
 		const { body } = await f.engine.downloads.get(author, ref);
 		await body.cancel();

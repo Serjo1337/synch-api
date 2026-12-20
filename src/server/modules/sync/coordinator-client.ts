@@ -19,7 +19,7 @@ export type CoordinatorStub = {
 
 /**
  * Structural, not `DurableObjectStub`-typed: on Cloudflare this is a real DO
- * namespace binding; Node supplies the same fetch and typed authorization RPC.
+ * namespace binding; Bun supplies the same fetch and typed authorization RPC.
  * Fetch-only transports can use the authenticated internal HTTP endpoint.
  */
 export type CoordinatorNamespace = {
@@ -145,11 +145,11 @@ export class CoordinatorClient {
 	}
 
 	applyVaultPolicy(vaultId: string, limits: SubscriptionPlanPolicy["limits"]) {
-		const { storageLimitBytes, maxFileSizeBytes, versionHistoryRetentionDays } = limits;
+		const { storageLimitBytes, versionHistoryRetentionDays } = limits;
 		return this.request(vaultId, "policy", {
 			method: "PUT",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ limits: { storageLimitBytes, maxFileSizeBytes, versionHistoryRetentionDays } }),
+			body: JSON.stringify({ limits: { storageLimitBytes, versionHistoryRetentionDays } }),
 		});
 	}
 

@@ -1,15 +1,12 @@
-import { serve } from "@hono/node-server";
-import type { Server as NodeHttpServer } from "node:http";
-
-import { parseNodeServerConfig, type NodeBlobConfig } from "./config";
-import { createNodeWebSocketUpgradeHandler } from "../../runtimes/node/websocket";
-import { shutdownNodeServer } from "../../runtimes/node/shutdown";
-import { LocalDiskBlobObjectStorage } from "../../runtimes/node/local-disk-object-storage";
-import { S3BlobObjectStorage } from "../../runtimes/node/s3-object-storage";
+import { parseBunServerConfig, type BunBlobConfig } from "./config";
+import { serveBun } from "../../runtimes/bun/server";
+import { shutdownBunServer } from "../../runtimes/bun/shutdown";
+import { LocalDiskBlobObjectStorage } from "../../runtimes/bun/local-disk-object-storage";
+import { S3BlobObjectStorage } from "../../runtimes/bun/s3-object-storage";
 import type { BlobObjectStorage } from "../../../server/modules/sync";
-import { createNodeRuntime } from "./application";
+import { createBunRuntime } from "./application";
 
-function createBlobStorage(config: NodeBlobConfig): BlobObjectStorage {
+function createBlobStorage(config: BunBlobConfig): BlobObjectStorage {
 	if (config.kind === "s3") {
 		return new S3BlobObjectStorage({
 			endpoint: config.endpoint,
@@ -23,10 +20,10 @@ function createBlobStorage(config: NodeBlobConfig): BlobObjectStorage {
 }
 
 async function main(): Promise<void> {
-	const config = parseNodeServerConfig(process.env);
+	const config = parseBunServerConfig(process.env);
 	const blobStorage = createBlobStorage(config.blob);
 	if (blobStorage instanceof LocalDiskBlobObjectStorage) await blobStorage.initialize();
-	const runtime = await createNodeRuntime({
+	const runtime = await createBunRuntime({
 		dataDir: config.dataDir,
 		publicUrl: config.publicUrl,
 		corsOrigin: config.corsOrigin,
@@ -44,19 +41,12 @@ async function main(): Promise<void> {
 		blobStorage,
 	});
 
-	const webSockets = createNodeWebSocketUpgradeHandler(runtime, config.publicUrl);
-	// Without a custom createServer option, @hono/node-server always creates an HTTP/1 server.
-	const server = serve({
-		fetch: (request, env) => runtime.fetch(request, env),
+	const server = serveBun({
+		runtime: () => runtime,
 		port: config.port,
 		hostname: config.host,
-		serverOptions: {
-			requestTimeout: config.requestTimeoutMs,
-			headersTimeout: Math.min(60_000, config.requestTimeoutMs),
-			connectionsCheckingInterval: Math.min(30_000, config.requestTimeoutMs),
-		},
-	}) as NodeHttpServer;
-	server.on("upgrade", webSockets.handleUpgrade);
+		requestTimeoutMs: config.requestTimeoutMs,
+	});
 
 	console.log(
 		`[self-host] listening on ${config.host}:${config.port}, data dir ${config.dataDir}`,
@@ -69,27 +59,25 @@ async function main(): Promise<void> {
 		}
 
 		console.log(`[self-host] received ${signal}, draining active requests`);
-		shutdownPromise = shutdownNodeServer({
+		shutdownPromise = shutdownBunServer({
 			server,
-			webSockets,
 			dispose: runtime.dispose,
 		})
 			.then((result) => {
+				if ("error" in result) throw result.error;
 				if (result.forced) {
-					console.error(
-						"[self-host] graceful shutdown timed out; remaining connections were terminated",
-						result.error,
-					);
+					console.error("[self-host] graceful shutdown timed out, terminated remaining connections");
 				}
-				process.exitCode = result.error ? 1 : 0;
 			})
 			.catch((error: unknown) => {
 				console.error("[self-host] shutdown failed", error);
-				process.exitCode = 1;
+				// A stalled operation may still own SQLite and keep the event loop alive.
+				process.exit(1);
 			});
 	};
-	process.once("SIGINT", () => shutdown("SIGINT"));
-	process.once("SIGTERM", () => shutdown("SIGTERM"));
+	// Repeated signals must join the same bounded shutdown while uploads drain.
+	process.on("SIGINT", () => shutdown("SIGINT"));
+	process.on("SIGTERM", () => shutdown("SIGTERM"));
 }
 
 main().catch((error: unknown) => {
