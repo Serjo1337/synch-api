@@ -7,7 +7,9 @@
  */
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "synch-api-clean",
+	"name": "synch-api-fresh",
+	"workers_dev": true,
+	"routes": [{ "pattern": "synch.serhix.com", "custom_domain": true, "zone_id": "e06b41927ad116a109e3e22e44699827" }],
 	"main": "src/deploy/targets/cloudflare-community/worker.ts",
 	"compatibility_date": "2026-04-14",
 	"compatibility_flags": [
@@ -56,14 +58,14 @@
 	"r2_buckets": [
 		{
 			"binding": "SYNC_BLOBS",
-			"bucket_name": "synch-bucket-clean","preview_bucket_name": "synch-bucket-clean"
+			"bucket_name": "synch-bucket-fresh","preview_bucket_name": "synch-bucket-fresh"
 		}
 	],
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "synch-db-clean",
-			"migrations_dir": "drizzle","database_id": "29fcad92-e41d-4efe-b626-cca753da890e"
+			"database_name": "synch-db-fresh",
+			"migrations_dir": "drizzle","database_id": "d8881885-209a-4af2-92cb-218cb743c2a6"
 		}
 	],
 	"vars": {

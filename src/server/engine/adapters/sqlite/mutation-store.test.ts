@@ -155,7 +155,7 @@ describe("sqlite backend: mutation commits", () => {
 			{ status: "accepted", cursor: 3 },
 			{ status: "rejected", code: "duplicate_mutation_id" },
 		]);
-		expect(blobReads).toHaveBeenCalledTimes(2);
+		expect(blobReads).toHaveBeenCalledExactlyOnceWith(blobId);
 		expect(mixed.cursor).toBe(3);
 		expect(mixed.broadcastCursor).toBe(3);
 
@@ -218,7 +218,7 @@ describe("sqlite backend: mutation commits", () => {
 		const session = testSession();
 
 		// Each commit's DB work runs inside a single synchronous
-		// better-sqlite3 transaction with no `await` in the middle, so
+		// bun:sqlite transaction with no `await` in the middle, so
 		// Promise.all here can't actually interleave two commits' reads and
 		// writes - this pins that invariant. If a future change threads an
 		// `await` into the transaction body, this test starts failing instead

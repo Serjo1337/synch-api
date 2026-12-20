@@ -7,7 +7,7 @@ import { block } from "../../../../../test/helpers/v3-objects";
 import { author, createGcFixture, createTestEngine } from "../../../../../test/helpers/vault-engine";
 import {
 	openExclusiveSqliteConnection, SqliteCoordinatorStorageHandle,
-} from "../../../../deploy/runtimes/node/storage-handle";
+} from "../../../../deploy/runtimes/bun/storage-handle";
 import { V3_UPLOAD_IDLE_MS } from "../../domain/blobs/v3-objects";
 
 afterEach(closeAllTestSqliteCoordinators);
@@ -68,8 +68,8 @@ it("reopens the file after losing a declaration response and resumes only missin
 	await confirmUpload(engine.uploads, author, plan, block(a));
 	const observed = sqlite.unitOfWork.stores.objects.read(b);
 	await engine.stopMaintenance();
-	const file = sqlite.sqlite.name;
-	sqlite.sqlite.close();
+	const file = sqlite.sqlite.filename;
+	sqlite.sqlite.close(true);
 	const db = openExclusiveSqliteConnection(file);
 	try {
 		clock.advanceTo(400);
@@ -84,9 +84,9 @@ it("reopens the file after losing a declaration response and resumes only missin
 		expect(await uploads.begin(author, plan)).toMatchObject({ phase: "sealed", missingCount: 0 });
 		expect(stores.state.readStorageUsedBytes()).toBe(192);
 		expect(stores.state.currentCursor()).toBe(0);
-		expect(db.pragma("foreign_key_check")).toEqual([]);
+		expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
 	} finally {
-		db.close();
+		db.close(true);
 	}
 });
 
@@ -97,7 +97,7 @@ it("rechecks revoked access after a quota wait and does not charge the queued se
 		readAccess: async () => ({ suspended: false, grants: [{ userId: author.userId, accessVersion: 2 }] }),
 	});
 	await engine.vault.applyPolicy(author.vaultId, {
-		storageLimitBytes: 64, maxFileSizeBytes: 0, versionHistoryRetentionDays: 1,
+		storageLimitBytes: 64, versionHistoryRetentionDays: 1,
 	});
 	const old = uploadPlan("old");
 	await engine.uploads.begin(author, old);

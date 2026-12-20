@@ -1,12 +1,13 @@
 import metadata from "../../../../../metadata.json";
-import { requiresClientUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
+import { requiresClientUpdate, requiresSessionUpdate, UPDATE_REQUIRED_CLOSE_CODE } from "../../plugin-version";
 import { fileFailure, SOCKET_FILES } from "../v3/socket-files";
 import type { ClientSocketMessage } from "./requests";
-import type {
-	CommitMutationsResult,
-	RestoreEntryVersionResult,
-	RestoreEntryVersionsResult,
-	ServerControlMessage,
+import {
+	socketPolicy,
+	type CommitMutationsResult,
+	type RestoreEntryVersionResult,
+	type RestoreEntryVersionsResult,
+	type ServerControlMessage,
 } from "./responses";
 import type { CoordinatorApi } from "../coordinator-api";
 import type { SocketGateway } from "./socket-gateway";
@@ -44,7 +45,7 @@ export class CoordinatorControlMessageHandler
 		this.presence = new SocketPresenceHandler(socketService);
 	}
 
-	// Node orders socket frames, but HTTP cancellations and new uploads can
+	// Bun orders socket frames, but HTTP cancellations and new uploads can
 	// run while a frame waits. Capture its transfers now and authorize it in
 	// handle() using the latest socket session when the queue reaches it.
 	async enqueue(
@@ -53,7 +54,8 @@ export class CoordinatorControlMessageHandler
 		if (parsed.type === "put_block_commit" || parsed.type === "get_object") return this.handle(connectionId, parsed);
 		if (parsed.type !== "commit_mutations") return queue(() => this.handle(connectionId, parsed));
 		const session = this.socketService.readSocketSession(connectionId);
-		const pending = session ? this.services.queueCommit(session, parsed) : undefined;
+		const pending = session && !requiresSessionUpdate(session)
+			? this.services.queueCommit(session, parsed) : undefined;
 		try {
 			await queue(() => this.handle(connectionId, parsed, pending?.run));
 		} finally {
@@ -87,6 +89,10 @@ export class CoordinatorControlMessageHandler
 			return this.denyAccess(connectionId, error);
 		}
 
+		if (requiresSessionUpdate(session)) {
+			this.socketService.closeSocket(connectionId, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
+			return;
+		}
 		if (session.helloPending && parsed.type !== "hello" && parsed.type !== "heartbeat") {
 			this.socketService.closeSocket(connectionId, 1008, "hello required");
 			return;
@@ -152,10 +158,8 @@ export class CoordinatorControlMessageHandler
 			}
 			case "hello":
 				try {
-					const client = parsed.clientType && parsed.clientVersion
-						? { type: parsed.clientType, version: parsed.clientVersion }
-						: session.client;
-					if (client && requiresClientUpdate(client)) {
+					const client = { type: parsed.clientType, version: parsed.clientVersion };
+					if (requiresClientUpdate(client)) {
 						this.socketService.closeSocket(connectionId, UPDATE_REQUIRED_CLOSE_CODE, "update_required");
 						return;
 					}
@@ -163,10 +167,11 @@ export class CoordinatorControlMessageHandler
 					const current = this.socketService.readSocketSession(connectionId);
 					if (!current) return;
 					this.socketService.attachSocketSession(connectionId, {
-						...current, helloPending: false, ...(client ? { client } : {}),
+						...current, helloPending: false, client,
 					});
 					this.socketService.sendSocketMessage(connectionId, {
 						type: "hello_ack", apiVersion: metadata.version, requestId: parsed.requestId, presenceSupported: true, ...snapshot,
+						policy: socketPolicy(snapshot.policy),
 						objectLimits: V3_OBJECT_LIMITS,
 						blockPutBatch: BLOCK_PUT_BATCH, blockGetBatch: BLOCK_GET_BATCH, socketFiles: SOCKET_FILES,
 						reauthenticateAfterMs: this.services.reauthenticateAfterMs(session),
